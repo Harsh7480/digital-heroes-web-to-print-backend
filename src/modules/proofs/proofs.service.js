@@ -1,0 +1,307 @@
+const { query, withTransaction } = require("../../config/database");
+const ApiError = require("../../utils/ApiError");
+const { camelizeRow, camelizeRows } = require("../../utils/serializers");
+const { transitionStage } = require("../../services/production-workflow.service");
+const { createNotification, notifyRoles } = require("../../services/notification.service");
+const { sendProofStatusEmail } = require("../../services/email.service");
+
+const PROOF_SELECT = `pr.*, u.original_name AS file_name, u.url AS file_url, u.mime_type AS file_mime_type,
+  u.size_bytes AS file_size_bytes`;
+
+function serializeProof(row) {
+  const proof = camelizeRow(row);
+  proof.file = {
+    id: proof.fileUploadId,
+    name: proof.fileName,
+    url: proof.fileUrl,
+    mimeType: proof.fileMimeType,
+    sizeBytes: proof.fileSizeBytes,
+  };
+  delete proof.fileName;
+  delete proof.fileUrl;
+  delete proof.fileMimeType;
+  delete proof.fileSizeBytes;
+  return proof;
+}
+
+async function loadOrder(orderId, userId, role, client = null) {
+  const db = client || { query };
+  const result = await db.query("SELECT * FROM orders WHERE id = $1", [orderId]);
+  const order = result.rows[0];
+  if (!order) throw ApiError.notFound("Order not found");
+  if (order.user_id !== userId && role !== "admin") {
+    throw ApiError.forbidden("You cannot access this order");
+  }
+  return order;
+}
+
+async function loadProof(proofId, userId, role) {
+  const result = await query(`SELECT ${PROOF_SELECT} FROM proofs pr JOIN uploads u ON u.id = pr.file_upload_id WHERE pr.id = $1`, [
+    proofId,
+  ]);
+  const proof = result.rows[0];
+  if (!proof) throw ApiError.notFound("Proof not found");
+  if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot access this proof");
+  return proof;
+}
+
+async function submitProof(userId, role, payload, req) {
+  return withTransaction(async (client) => {
+    const order = await loadOrder(payload.orderId, userId, role, client);
+    if (!["paid", "in_production"].includes(order.status)) {
+      throw ApiError.conflict("Proofs can only be submitted for paid orders");
+    }
+
+    if (payload.orderItemId) {
+      const item = await client.query("SELECT id FROM order_items WHERE id = $1 AND order_id = $2", [
+        payload.orderItemId,
+        order.id,
+      ]);
+      if (!item.rows[0]) throw ApiError.unprocessable("Order item does not belong to this order");
+    }
+
+    const uploadResult = await client.query(
+      "SELECT * FROM uploads WHERE id = $1 AND deleted_at IS NULL",
+      [payload.fileUploadId]
+    );
+    const upload = uploadResult.rows[0];
+    if (!upload) throw ApiError.unprocessable("Proof file upload not found");
+    if (role !== "admin" && upload.user_id !== userId) {
+      throw ApiError.forbidden("Proof file does not belong to you");
+    }
+
+    const versionResult = await client.query(
+      "SELECT COALESCE(MAX(version), 0) + 1 AS version FROM proofs WHERE order_id = $1",
+      [order.id]
+    );
+    const version = versionResult.rows[0].version;
+
+    await client.query(
+      "UPDATE proofs SET status = 'superseded', updated_at = NOW() WHERE order_id = $1 AND status = 'awaiting_approval'",
+      [order.id]
+    );
+
+    const insert = await client.query(
+      `INSERT INTO proofs (order_id, order_item_id, user_id, design_id, file_upload_id, version, status, submitted_by)
+       VALUES ($1,$2,$3,$4,$5,$6,'awaiting_approval',$7)
+       RETURNING *`,
+      [
+        order.id,
+        payload.orderItemId || null,
+        order.user_id,
+        payload.designId || null,
+        payload.fileUploadId,
+        version,
+        userId,
+      ]
+    );
+
+    await transitionStage(order.id, "proof", client, {
+      actorId: userId,
+      note: `Proof v${version} submitted`,
+    });
+
+    await createNotification(order.user_id, {
+      title: `Proof v${version} ready`,
+      body: `A new proof is ready for order ${order.order_number}. Please review and approve it.`,
+      type: "proof",
+      data: { orderId: order.id, proofId: insert.rows[0].id, version },
+    });
+
+    await notifyRoles(["admin", "staff"], {
+      title: `Proof submitted for ${order.order_number}`,
+      body: `Proof v${version} is awaiting customer approval.`,
+      type: "proof",
+      data: { orderId: order.id, proofId: insert.rows[0].id },
+    });
+
+    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
+    if (owner.rows[0]) {
+      sendProofStatusEmail(owner.rows[0], insert.rows[0], "awaiting approval");
+    }
+
+    const proofResult = await client.query(
+      `SELECT ${PROOF_SELECT} FROM proofs pr JOIN uploads u ON u.id = pr.file_upload_id WHERE pr.id = $1`,
+      [insert.rows[0].id]
+    );
+
+    return serializeProof(proofResult.rows[0]);
+  });
+}
+
+async function listByOrder(orderId, userId, role) {
+  await loadOrder(orderId, userId, role);
+  const result = await query(
+    `SELECT ${PROOF_SELECT}
+     FROM proofs pr
+     JOIN uploads u ON u.id = pr.file_upload_id
+     WHERE pr.order_id = $1
+     ORDER BY pr.version DESC`,
+    [orderId]
+  );
+  return camelizeRows(result.rows).map((proof) => {
+    proof.file = {
+      id: proof.fileUploadId,
+      name: proof.fileName,
+      url: proof.fileUrl,
+      mimeType: proof.fileMimeType,
+      sizeBytes: proof.fileSizeBytes,
+    };
+    delete proof.fileName;
+    delete proof.fileUrl;
+    delete proof.fileMimeType;
+    delete proof.fileSizeBytes;
+    return proof;
+  });
+}
+
+async function getProof(proofId, userId, role) {
+  const proof = await loadProof(proofId, userId, role);
+  return serializeProof(proof);
+}
+
+async function approveProof(proofId, userId, role, payload, req) {
+  return withTransaction(async (client) => {
+    const proofResult = await client.query("SELECT * FROM proofs WHERE id = $1 FOR UPDATE", [proofId]);
+    const proof = proofResult.rows[0];
+    if (!proof) throw ApiError.notFound("Proof not found");
+    if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot approve this proof");
+    if (proof.status !== "awaiting_approval") {
+      throw ApiError.conflict(`Proof cannot be approved from status ${proof.status}`);
+    }
+
+    const updated = await client.query(
+      `UPDATE proofs
+       SET status = 'approved', approved_by = $2, approved_at = NOW(), feedback = COALESCE($3, feedback), updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [proofId, userId, payload.feedback || null]
+    );
+
+    await client.query(
+      "UPDATE proofs SET status = 'superseded', updated_at = NOW() WHERE order_id = $1 AND id <> $2 AND status = 'awaiting_approval'",
+      [proof.order_id, proofId]
+    );
+
+    const orderResult = await client.query("SELECT * FROM orders WHERE id = $1", [proof.order_id]);
+    const order = orderResult.rows[0];
+
+    await transitionStage(order.id, "production", client, {
+      actorId: userId,
+      note: `Proof v${proof.version} approved`,
+    });
+
+    await createNotification(order.user_id, {
+      title: `Proof v${proof.version} approved`,
+      body: `Your proof has been approved. Order ${order.order_number} is moving to production.`,
+      type: "proof",
+      data: { orderId: order.id, proofId },
+    });
+
+    await notifyRoles(["admin", "staff"], {
+      title: `Proof approved for ${order.order_number}`,
+      body: `Proof v${proof.version} was approved. Production is unlocked.`,
+      type: "proof",
+      data: { orderId: order.id, proofId },
+    });
+
+    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
+    if (owner.rows[0]) sendProofStatusEmail(owner.rows[0], proof, "approved");
+
+    return camelizeRow(updated.rows[0]);
+  });
+}
+
+async function requestChanges(proofId, userId, role, payload, req) {
+  return withTransaction(async (client) => {
+    const proofResult = await client.query("SELECT * FROM proofs WHERE id = $1 FOR UPDATE", [proofId]);
+    const proof = proofResult.rows[0];
+    if (!proof) throw ApiError.notFound("Proof not found");
+    if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot update this proof");
+    if (!["awaiting_approval", "approved"].includes(proof.status)) {
+      throw ApiError.conflict(`Changes cannot be requested from status ${proof.status}`);
+    }
+
+    const updated = await client.query(
+      `UPDATE proofs SET status = 'changes_requested', feedback = $2, updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [proofId, payload.feedback]
+    );
+
+    const orderResult = await client.query("SELECT * FROM orders WHERE id = $1", [proof.order_id]);
+    const order = orderResult.rows[0];
+
+    await transitionStage(order.id, "artwork", client, {
+      actorId: userId,
+      note: `Changes requested on proof v${proof.version}`,
+      force: true,
+    });
+
+    await notifyRoles(["admin", "staff"], {
+      title: `Changes requested for ${order.order_number}`,
+      body: payload.feedback,
+      type: "proof",
+      data: { orderId: order.id, proofId },
+    });
+
+    await createNotification(order.user_id, {
+      title: `Changes requested on proof v${proof.version}`,
+      body: "Your proof is being updated. We will notify you when a new version is ready.",
+      type: "proof",
+      data: { orderId: order.id, proofId },
+    });
+
+    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
+    if (owner.rows[0]) sendProofStatusEmail(owner.rows[0], proof, "changes requested", payload.feedback);
+
+    return camelizeRow(updated.rows[0]);
+  });
+}
+
+async function getVersions(proofId, userId, role) {
+  const proof = await loadProof(proofId, userId, role);
+  const result = await query(
+    `SELECT ${PROOF_SELECT}
+     FROM proofs pr
+     JOIN uploads u ON u.id = pr.file_upload_id
+     WHERE pr.order_id = $1
+     ORDER BY pr.version DESC`,
+    [proof.order_id]
+  );
+  return listByOrder(proof.order_id, userId, role);
+}
+
+async function hasApprovedProof(orderId, client = null) {
+  const db = client || { query };
+  const result = await db.query(
+    "SELECT id, version FROM proofs WHERE order_id = $1 AND status = 'approved' ORDER BY version DESC LIMIT 1",
+    [orderId]
+  );
+  return result.rows[0] || null;
+}
+
+async function requiresProof(orderId, client = null) {
+  const db = client || { query };
+  const result = await db.query(
+    `SELECT p.metadata
+     FROM order_items oi
+     JOIN products p ON p.id = oi.product_id
+     WHERE oi.order_id = $1`,
+    [orderId]
+  );
+  return result.rows.some((row) => row.metadata?.proof_required !== false);
+}
+
+module.exports = {
+  submitProof,
+  listByOrder,
+  getProof,
+  approveProof,
+  requestChanges,
+  getVersions,
+  hasApprovedProof,
+  requiresProof,
+  PROOF_SELECT,
+  serializeProof,
+};

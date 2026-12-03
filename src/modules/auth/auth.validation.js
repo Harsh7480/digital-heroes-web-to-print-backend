@@ -1,0 +1,49 @@
+const { z } = require("zod");
+
+const email = z.string().trim().toLowerCase().email("Enter a valid email address");
+const password = z.string().min(8, "Password must be at least 8 characters").max(72, "Password is too long");
+
+const registerSchema = z.object({
+  name: z.string().trim().min(2, "Name is required").max(120),
+  email,
+  password,
+  company: z.string().trim().max(160).optional(),
+  phone: z.string().trim().max(40).optional(),
+});
+
+const loginSchema = z.object({
+  email,
+  password: z.string().min(1, "Password is required"),
+});
+
+const refreshTokenSchema = z.object({
+  refreshToken: z.string().min(20, "Refresh token is required"),
+});
+
+const forgotPasswordSchema = z.object({
+  email,
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(20, "Reset token is required"),
+  password,
+});
+
+const updateProfileSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120).optional(),
+    email: email.optional(),
+    company: z.string().trim().max(160).nullable().optional(),
+    phone: z.string().trim().max(40).nullable().optional(),
+    avatarColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a hex colour such as #4f46e5").optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "Provide at least one field to update" });
+
+module.exports = {
+  registerSchema,
+  loginSchema,
+  refreshTokenSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  updateProfileSchema,
+};

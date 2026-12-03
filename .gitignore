@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+uploads/
+production-files/
+variable-data-output/
+logs/
+*.log
+coverage/
+dist/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.tsbuildinfo
