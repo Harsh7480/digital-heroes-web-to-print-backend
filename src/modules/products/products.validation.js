@@ -22,6 +22,7 @@ const listProductsQuerySchema = z.object({
   featured: booleanQuery,
   trending: booleanQuery,
   active: booleanQuery,
+  archived: booleanQuery,
   sort: z.enum(["newest", "name", "price_asc", "price_desc", "rating"]).default("newest"),
 });
 
@@ -43,10 +44,41 @@ const optionInputSchema = z.object({
 const optionsInputSchema = z.object({
   sizes: z.array(optionInputSchema).optional(),
   materials: z.array(optionInputSchema).optional(),
+  stocks: z.array(optionInputSchema).optional(),
   finishes: z.array(optionInputSchema).optional(),
   turnaround: z.array(optionInputSchema).optional(),
   orientations: z.array(optionInputSchema).optional(),
+  shapes: z.array(optionInputSchema).optional(),
+  adhesives: z.array(optionInputSchema).optional(),
+  inkColors: z.array(optionInputSchema).optional(),
+  numberings: z.array(optionInputSchema).optional(),
+  mountings: z.array(optionInputSchema).optional(),
+  handleTypes: z.array(optionInputSchema).optional(),
+  engravings: z.array(optionInputSchema).optional(),
+  ribbons: z.array(optionInputSchema).optional(),
+  thicknesses: z.array(optionInputSchema).optional(),
+  woodTypes: z.array(optionInputSchema).optional(),
+  designs: z.array(optionInputSchema).optional(),
 });
+
+const optionGroupTypes = [
+  "size",
+  "material",
+  "finish",
+  "turnaround",
+  "orientation",
+  "shape",
+  "adhesive",
+  "ink_color",
+  "numbering",
+  "mounting",
+  "handle_type",
+  "engraving",
+  "ribbon",
+  "thickness",
+  "wood_type",
+  "design",
+];
 
 const createProductSchema = z
   .object({
@@ -109,17 +141,50 @@ const updateProductSchema = z
 
 const addOptionsSchema = z.union([
   z.object({
-    groupType: z.enum(["size", "material", "finish", "turnaround", "orientation"]),
+    groupType: z.enum(optionGroupTypes),
     options: z.array(optionInputSchema).min(1),
   }),
   z.object({
-    groupType: z.enum(["size", "material", "finish", "turnaround", "orientation"]),
+    groupType: z.enum(optionGroupTypes),
     label: z.string().trim().min(1).max(120),
     multiplier: z.coerce.number().positive().default(1),
     priceAdd: z.coerce.number().min(0).default(0),
     sortOrder: z.coerce.number().int().min(0).optional(),
   }),
 ]);
+
+const productOptionParamsSchema = z.object({
+  id: z.string().uuid("Product id must be a valid UUID"),
+  optionId: z.string().uuid("Option id must be a valid UUID"),
+});
+
+const updateProductOptionSchema = z
+  .object({
+    groupType: z.enum(optionGroupTypes).optional(),
+    label: z.string().trim().min(1).max(120).optional(),
+    multiplier: z.coerce.number().positive().optional(),
+    priceAdd: z.coerce.number().min(0).optional(),
+    sortOrder: z.coerce.number().int().min(0).optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Provide at least one option field to update",
+  });
+
+const printSpecificationSchema = z.object({
+  sizeLabel: z.string().trim().min(1).max(120),
+  widthMm: z.coerce.number().positive().max(2000),
+  heightMm: z.coerce.number().positive().max(2000),
+  bleedMm: z.coerce.number().min(0).max(50),
+  safeMarginMm: z.coerce.number().min(0).max(500),
+  dpi: z.coerce.number().int().min(72).max(600),
+  minImageDpi: z.coerce.number().int().min(36).max(1200).default(300),
+  trimShape: z.enum(["rectangle", "circle"]).default("rectangle"),
+  cropMarks: z.boolean().default(false),
+}).refine(
+  (value) => value.trimShape !== "circle" || Math.abs(value.widthMm - value.heightMm) <= 0.1,
+  { message: "Circular print specifications must use equal width and height", path: ["heightMm"] }
+);
 
 module.exports = {
   listProductsQuerySchema,
@@ -128,6 +193,9 @@ module.exports = {
   createProductSchema,
   updateProductSchema,
   addOptionsSchema,
+  productOptionParamsSchema,
+  updateProductOptionSchema,
+  printSpecificationSchema,
   optionInputSchema,
   optionsInputSchema,
 };

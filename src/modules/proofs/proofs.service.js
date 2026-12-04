@@ -1,9 +1,9 @@
 const { query, withTransaction } = require("../../config/database");
 const ApiError = require("../../utils/ApiError");
 const { camelizeRow, camelizeRows } = require("../../utils/serializers");
+const { getPagination, buildMeta } = require("../../utils/pagination");
 const { transitionStage } = require("../../services/production-workflow.service");
 const { createNotification, notifyRoles } = require("../../services/notification.service");
-const { sendProofStatusEmail } = require("../../services/email.service");
 
 const PROOF_SELECT = `pr.*, u.original_name AS file_name, u.url AS file_url, u.mime_type AS file_mime_type,
   u.size_bytes AS file_size_bytes`;
@@ -96,9 +96,10 @@ async function submitProof(userId, role, payload, req) {
       ]
     );
 
-    await transitionStage(order.id, "proof", client, {
+    await transitionStage(order.id, "awaiting_proof_approval", client, {
       actorId: userId,
       note: `Proof v${version} submitted`,
+      allowOnHold: true,
     });
 
     await createNotification(order.user_id, {
@@ -106,19 +107,14 @@ async function submitProof(userId, role, payload, req) {
       body: `A new proof is ready for order ${order.order_number}. Please review and approve it.`,
       type: "proof",
       data: { orderId: order.id, proofId: insert.rows[0].id, version },
-    });
+    }, client);
 
     await notifyRoles(["admin", "staff"], {
       title: `Proof submitted for ${order.order_number}`,
       body: `Proof v${version} is awaiting customer approval.`,
       type: "proof",
       data: { orderId: order.id, proofId: insert.rows[0].id },
-    });
-
-    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
-    if (owner.rows[0]) {
-      sendProofStatusEmail(owner.rows[0], insert.rows[0], "awaiting approval");
-    }
+    }, client);
 
     const proofResult = await client.query(
       `SELECT ${PROOF_SELECT} FROM proofs pr JOIN uploads u ON u.id = pr.file_upload_id WHERE pr.id = $1`,
@@ -155,6 +151,51 @@ async function listByOrder(orderId, userId, role) {
   });
 }
 
+async function listAdminProofs(params = {}) {
+  const { page, limit, offset } = getPagination(params);
+  const conditions = [];
+  const values = [];
+  if (params.status) {
+    values.push(params.status);
+    conditions.push(`pr.status = $${values.length}`);
+  }
+  if (params.search) {
+    values.push(`%${params.search}%`);
+    const index = values.length;
+    conditions.push(
+      `(o.order_number ILIKE $${index} OR c.name ILIKE $${index} OR c.email ILIKE $${index}
+        OR COALESCE(d.name, '') ILIKE $${index} OR COALESCE(oi.product_name, p.name, '') ILIKE $${index}
+        OR u.original_name ILIKE $${index} OR pr.id::text ILIKE $${index})`
+    );
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const from = `FROM proofs pr
+    JOIN orders o ON o.id = pr.order_id
+    JOIN users c ON c.id = pr.user_id
+    JOIN uploads u ON u.id = pr.file_upload_id
+    LEFT JOIN order_items oi ON oi.id = pr.order_item_id
+    LEFT JOIN designs d ON d.id = pr.design_id
+    LEFT JOIN products p ON p.id = COALESCE(oi.product_id, d.product_id)`;
+
+  const countResult = await query(
+    `SELECT COUNT(*)::int AS total ${from} ${where}`,
+    values
+  );
+  const result = await query(
+    `SELECT ${PROOF_SELECT}, o.order_number, c.name AS customer_name,
+            COALESCE(oi.product_name, p.name) AS product_name, d.name AS design_name
+     ${from} ${where}
+     ORDER BY pr.created_at DESC, pr.version DESC
+     LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+    [...values, limit, offset]
+  );
+
+  return {
+    proofs: result.rows.map(serializeProof),
+    meta: buildMeta({ page, limit, total: countResult.rows[0].total }),
+  };
+}
+
 async function getProof(proofId, userId, role) {
   const proof = await loadProof(proofId, userId, role);
   return serializeProof(proof);
@@ -186,9 +227,10 @@ async function approveProof(proofId, userId, role, payload, req) {
     const orderResult = await client.query("SELECT * FROM orders WHERE id = $1", [proof.order_id]);
     const order = orderResult.rows[0];
 
-    await transitionStage(order.id, "production", client, {
+    await transitionStage(order.id, "ready_for_production", client, {
       actorId: userId,
       note: `Proof v${proof.version} approved`,
+      allowOnHold: true,
     });
 
     await createNotification(order.user_id, {
@@ -196,17 +238,14 @@ async function approveProof(proofId, userId, role, payload, req) {
       body: `Your proof has been approved. Order ${order.order_number} is moving to production.`,
       type: "proof",
       data: { orderId: order.id, proofId },
-    });
+    }, client);
 
     await notifyRoles(["admin", "staff"], {
       title: `Proof approved for ${order.order_number}`,
       body: `Proof v${proof.version} was approved. Production is unlocked.`,
       type: "proof",
       data: { orderId: order.id, proofId },
-    });
-
-    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
-    if (owner.rows[0]) sendProofStatusEmail(owner.rows[0], proof, "approved");
+    }, client);
 
     return camelizeRow(updated.rows[0]);
   });
@@ -223,7 +262,9 @@ async function requestChanges(proofId, userId, role, payload, req) {
     }
 
     const updated = await client.query(
-      `UPDATE proofs SET status = 'changes_requested', feedback = $2, updated_at = NOW()
+      `UPDATE proofs
+       SET status = 'changes_requested', feedback = $2, approved_by = NULL,
+           approved_at = NULL, updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
       [proofId, payload.feedback]
@@ -235,7 +276,7 @@ async function requestChanges(proofId, userId, role, payload, req) {
     await transitionStage(order.id, "artwork", client, {
       actorId: userId,
       note: `Changes requested on proof v${proof.version}`,
-      force: true,
+      allowOnHold: true,
     });
 
     await notifyRoles(["admin", "staff"], {
@@ -243,17 +284,17 @@ async function requestChanges(proofId, userId, role, payload, req) {
       body: payload.feedback,
       type: "proof",
       data: { orderId: order.id, proofId },
-    });
+    }, client);
 
     await createNotification(order.user_id, {
       title: `Changes requested on proof v${proof.version}`,
-      body: "Your proof is being updated. We will notify you when a new version is ready.",
+      body:
+        role === "admin"
+          ? `The production team requested these changes: ${payload.feedback}`
+          : "Your proof is being updated. We will notify you when a new version is ready.",
       type: "proof",
       data: { orderId: order.id, proofId },
-    });
-
-    const owner = await client.query("SELECT email, name FROM users WHERE id = $1", [order.user_id]);
-    if (owner.rows[0]) sendProofStatusEmail(owner.rows[0], proof, "changes requested", payload.feedback);
+    }, client);
 
     return camelizeRow(updated.rows[0]);
   });
@@ -266,10 +307,12 @@ async function getVersions(proofId, userId, role) {
      FROM proofs pr
      JOIN uploads u ON u.id = pr.file_upload_id
      WHERE pr.order_id = $1
+       AND pr.design_id IS NOT DISTINCT FROM $2
+       AND pr.order_item_id IS NOT DISTINCT FROM $3
      ORDER BY pr.version DESC`,
-    [proof.order_id]
+    [proof.order_id, proof.design_id, proof.order_item_id]
   );
-  return listByOrder(proof.order_id, userId, role);
+  return result.rows.map(serializeProof);
 }
 
 async function hasApprovedProof(orderId, client = null) {
@@ -295,6 +338,7 @@ async function requiresProof(orderId, client = null) {
 
 module.exports = {
   submitProof,
+  listAdminProofs,
   listByOrder,
   getProof,
   approveProof,

@@ -1,4 +1,4 @@
-const { query } = require("../../config/database");
+const { query, withTransaction } = require("../../config/database");
 const env = require("../../config/env");
 const ApiError = require("../../utils/ApiError");
 const { hashPassword, comparePassword } = require("../../utils/password");
@@ -6,7 +6,7 @@ const { signAccessToken } = require("../../utils/jwt");
 const { createOpaqueToken, hashToken } = require("../../utils/token");
 const { serializeUser } = require("../../utils/serializers");
 const { logAudit } = require("../../services/audit.service");
-const { sendWelcomeEmail, sendPasswordResetEmail } = require("../../services/email.service");
+const { isEmailConfigured, sendPasswordResetEmail } = require("../../services/email.service");
 
 const USER_COLUMNS =
   "id, email, name, company, phone, role, status, avatar_color, email_verified, last_login_at, created_at, updated_at";
@@ -53,18 +53,19 @@ async function register(payload, req) {
     metadata: { email: user.email },
     req,
   });
-  sendWelcomeEmail(user);
-
   return { user: serializeUser(user), tokens };
 }
 
-async function login(payload, req) {
+async function login(payload, req, requiredRole) {
   const result = await query(`SELECT * FROM users WHERE email = $1`, [payload.email]);
   const user = result.rows[0];
   if (!user) throw ApiError.unauthorized("Invalid email or password");
 
   const passwordValid = await comparePassword(payload.password, user.password_hash);
   if (!passwordValid) throw ApiError.unauthorized("Invalid email or password");
+  if (requiredRole && user.role !== requiredRole) {
+    throw ApiError.unauthorized("Invalid email or password");
+  }
   if (user.status !== "active") throw ApiError.forbidden("This account is not active");
 
   await query("UPDATE users SET last_login_at = NOW() WHERE id = $1", [user.id]);
@@ -82,6 +83,7 @@ async function login(payload, req) {
 }
 
 async function logout(payload, req) {
+  if (!payload.refreshToken) return { revoked: false };
   const tokenHash = hashToken(payload.refreshToken);
   const result = await query(
     "UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = $1 AND revoked_at IS NULL RETURNING user_id",
@@ -100,6 +102,7 @@ async function logout(payload, req) {
 }
 
 async function refresh(payload, req) {
+  if (!payload.refreshToken) throw ApiError.unauthorized("Refresh token is required");
   const tokenHash = hashToken(payload.refreshToken);
   const result = await query(
     `SELECT rt.*, u.email, u.name, u.role, u.status
@@ -133,11 +136,21 @@ async function refresh(payload, req) {
 }
 
 async function forgotPassword(payload, req) {
+  if (!isEmailConfigured()) {
+    return {
+      message: "Password reset email delivery is not configured. Please contact support.",
+      emailDeliveryConfigured: false,
+    };
+  }
+
   const result = await query(`SELECT ${USER_COLUMNS} FROM users WHERE email = $1`, [payload.email]);
   const user = result.rows[0];
 
   if (!user) {
-    return { message: "If that email exists, a reset link has been sent." };
+    return {
+      message: "If that email exists, a reset link has been sent.",
+      emailDeliveryConfigured: true,
+    };
   }
 
   const { token, hash } = createOpaqueToken(32);
@@ -161,29 +174,32 @@ async function forgotPassword(payload, req) {
 
   return {
     message: "If that email exists, a reset link has been sent.",
-    ...(env.isProduction ? {} : { resetToken: token, resetUrl }),
+    emailDeliveryConfigured: true,
   };
 }
 
 async function resetPassword(payload, req) {
   const tokenHash = hashToken(payload.token);
-  const result = await query(
-    `SELECT pr.*, u.email FROM password_resets pr
-     JOIN users u ON u.id = pr.user_id
-     WHERE pr.token_hash = $1 AND pr.used_at IS NULL AND pr.expires_at > NOW()`,
-    [tokenHash]
-  );
+  const reset = await withTransaction(async (client) => {
+    const result = await client.query(
+      `SELECT pr.*, u.email FROM password_resets pr
+       JOIN users u ON u.id = pr.user_id
+       WHERE pr.token_hash = $1 AND pr.used_at IS NULL AND pr.expires_at > NOW()
+       FOR UPDATE OF pr`,
+      [tokenHash]
+    );
+    const row = result.rows[0];
+    if (!row) throw ApiError.badRequest("Reset link is invalid or has expired");
 
-  const reset = result.rows[0];
-  if (!reset) throw ApiError.badRequest("Reset link is invalid or has expired");
-
-  const passwordHash = await hashPassword(payload.password);
-  await query("UPDATE users SET password_hash = $1 WHERE id = $2", [passwordHash, reset.user_id]);
-  await query("UPDATE password_resets SET used_at = NOW() WHERE id = $1", [reset.id]);
-  await query(
-    "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
-    [reset.user_id]
-  );
+    const passwordHash = await hashPassword(payload.password);
+    await client.query("UPDATE users SET password_hash = $1 WHERE id = $2", [passwordHash, row.user_id]);
+    await client.query("UPDATE password_resets SET used_at = NOW() WHERE id = $1", [row.id]);
+    await client.query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+      [row.user_id]
+    );
+    return row;
+  });
 
   await logAudit({
     actorId: reset.user_id,

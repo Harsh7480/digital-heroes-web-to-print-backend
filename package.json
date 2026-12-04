@@ -11,7 +11,7 @@
     "seed": "node src/db/seed.js",
     "db:setup": "npm run migrate && npm run seed",
     "check": "node scripts/check-syntax.js",
-    "test": "node scripts/smoke-test.js"
+    "test": "node scripts/smoke-test.js && node scripts/production-files-test.js && node scripts/variable-data-test.js && node scripts/catalog-admin-test.js && node scripts/customer-admin-test.js"
   },
   "keywords": [
     "web-to-print",
@@ -23,6 +23,7 @@
   "author": "Digital Heroes",
   "license": "UNLICENSED",
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@supabase/supabase-js": "^2.45.4",
     "bcryptjs": "^2.4.3",
     "compression": "^1.7.4",

@@ -77,11 +77,11 @@ async function createDesign(userId, payload) {
       userId,
       payload.productId || null,
       payload.name,
-      payload.canvasJson,
+      JSON.stringify(payload.canvasJson),
       payload.canvasWidth ?? null,
       payload.canvasHeight ?? null,
-      payload.printableArea || {},
-      payload.assets || [],
+      JSON.stringify(payload.printableArea || {}),
+      JSON.stringify(payload.assets || []),
       payload.thumbnailUrl || null,
     ]
   );
@@ -108,7 +108,11 @@ async function updateDesign(id, userId, role, payload) {
   const values = [];
   for (const [key, column] of Object.entries(map)) {
     if (payload[key] !== undefined) {
-      values.push(payload[key]);
+      values.push(
+        ["canvasJson", "printableArea", "assets"].includes(key)
+          ? JSON.stringify(payload[key])
+          : payload[key]
+      );
       fields.push(`${column} = $${values.length}`);
     }
   }
@@ -145,11 +149,11 @@ async function duplicateDesign(id, userId, role) {
       userId,
       existing.productId || null,
       `Copy of ${existing.name}`,
-      existing.canvasJson || {},
+      JSON.stringify(existing.canvasJson || {}),
       existing.canvasWidth ?? null,
       existing.canvasHeight ?? null,
-      existing.printableArea || {},
-      existing.assets || [],
+      JSON.stringify(existing.printableArea || {}),
+      JSON.stringify(existing.assets || []),
       existing.thumbnailUrl || null,
     ]
   );

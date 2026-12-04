@@ -23,10 +23,18 @@ const orderIdParamsSchema = z.object({
   orderId: z.string().uuid(),
 });
 
+const adminProofsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(100),
+  status: z.enum(["awaiting_approval", "approved", "changes_requested", "superseded"]).optional(),
+  search: z.string().trim().max(160).optional(),
+});
+
 module.exports = {
   submitProofSchema,
   approveProofSchema,
   requestChangesSchema,
   proofIdParamsSchema,
   orderIdParamsSchema,
+  adminProofsQuerySchema,
 };

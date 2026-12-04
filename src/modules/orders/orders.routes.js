@@ -5,6 +5,8 @@ const { authenticate } = require("../../middlewares/auth.middleware");
 const {
   createOrderSchema,
   orderIdParamsSchema,
+  orderItemParamsSchema,
+  orderItemArtworkSchema,
   listOrdersQuerySchema,
   cancelOrderSchema,
 } = require("./orders.validation");
@@ -19,6 +21,12 @@ router.get("/:id/status", validate(orderIdParamsSchema, "params"), controller.st
 router.post("/:id/reorder", validate(orderIdParamsSchema, "params"), controller.reorder);
 router.get("/:id/invoice", validate(orderIdParamsSchema, "params"), controller.invoice);
 router.post("/:id/cancel", validate(orderIdParamsSchema, "params"), validate(cancelOrderSchema), controller.cancel);
+router.patch(
+  "/:id/items/:itemId/artwork",
+  validate(orderItemParamsSchema, "params"),
+  validate(orderItemArtworkSchema),
+  controller.updateItemArtwork
+);
 router.get("/:id", validate(orderIdParamsSchema, "params"), controller.getById);
 
 module.exports = router;

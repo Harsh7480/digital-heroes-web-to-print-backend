@@ -1,17 +1,15 @@
 const path = require("path");
 const ApiError = require("./ApiError");
 
+const MIME_TYPES = {
+  pdf: ["application/pdf"],
+  svg: ["image/svg+xml"],
+  ai: ["application/pdf", "application/postscript", "application/illustrator"],
+  png: ["image/png"],
+  jpg: ["image/jpeg", "image/jpg"],
+};
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".svg", ".ai", ".png", ".jpg", ".jpeg"]);
-const ALLOWED_MIME_TYPES = new Set([
-  "application/pdf",
-  "application/postscript",
-  "application/illustrator",
-  "image/svg+xml",
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "application/octet-stream",
-]);
+const ALLOWED_MIME_TYPES = new Set(Object.values(MIME_TYPES).flat());
 
 function extensionOf(filename) {
   return path.extname(String(filename || "")).toLowerCase();
@@ -39,12 +37,28 @@ function isPostScript(buffer) {
 }
 
 function isSvg(buffer) {
-  const start = buffer.subarray(0, 4096).toString("utf8").trim().toLowerCase();
-  return start.includes("<svg") || start.startsWith("<?xml") && start.includes("<svg");
+  const source = buffer.toString("utf8");
+  const start = source
+    .replace(/^\uFEFF/, "")
+    .trim()
+    .replace(/^<\?xml[^>]*>\s*/i, "")
+    .replace(/^(?:<!--[\s\S]*?-->\s*)+/, "");
+
+  if (!/^<svg(?:\s|>)/i.test(start)) return false;
+  if (!/<\/svg\s*>/i.test(source) && !/<svg\b[^>]*\/\s*>/i.test(start)) return false;
+  if (/<!DOCTYPE|<!ENTITY|<\s*(script|foreignObject|iframe|object|embed)\b/i.test(source)) return false;
+  if (/\son[a-z]+\s*=/i.test(source)) return false;
+  if (/javascript\s*:|@import|url\(\s*['"]?\s*(?:https?:|\/\/|data:)/i.test(source)) {
+    return false;
+  }
+  if (/\b(?:href|src)\s*=\s*['"]\s*(?:https?:|\/\/|data:)/i.test(source)) {
+    return false;
+  }
+  return true;
 }
 
-function validateUploadFile(file, allowedKinds = ["pdf", "svg", "ai", "png"]) {
-  if (!file || !file.buffer) {
+function validateUploadFile(file, allowedKinds = ["pdf", "svg", "ai", "png", "jpg"]) {
+  if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
     throw ApiError.badRequest("No file was uploaded");
   }
 
@@ -53,13 +67,14 @@ function validateUploadFile(file, allowedKinds = ["pdf", "svg", "ai", "png"]) {
     throw ApiError.badRequest(`Unsupported file extension: ${ext || "unknown"}`);
   }
 
-  if (file.mimetype && !ALLOWED_MIME_TYPES.has(String(file.mimetype).toLowerCase())) {
-    throw ApiError.badRequest(`Unsupported file type: ${file.mimetype}`);
-  }
-
   const kind = ext === ".jpeg" ? "jpg" : ext.replace(".", "");
   if (!allowedKinds.includes(kind)) {
     throw ApiError.badRequest(`This endpoint does not accept ${kind.toUpperCase()} files`);
+  }
+
+  const claimedMimeType = String(file.mimetype || "").toLowerCase().split(";")[0].trim();
+  if (!ALLOWED_MIME_TYPES.has(claimedMimeType) || !MIME_TYPES[kind].includes(claimedMimeType)) {
+    throw ApiError.badRequest(`File type does not match ${ext}`);
   }
 
   const buffer = file.buffer;
@@ -75,7 +90,14 @@ function validateUploadFile(file, allowedKinds = ["pdf", "svg", "ai", "png"]) {
     throw ApiError.badRequest("File content does not match its extension. Upload a valid file.");
   }
 
-  return { extension: ext, kind };
+  const mimeType = kind === "ai" && isPdf(buffer)
+    ? "application/pdf"
+    : kind === "ai"
+      ? "application/postscript"
+      : kind === "jpg"
+        ? "image/jpeg"
+        : MIME_TYPES[kind][0];
+  return { extension: ext, kind, mimeType };
 }
 
 module.exports = {

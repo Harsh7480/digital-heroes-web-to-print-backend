@@ -1,11 +1,12 @@
 const { query } = require("../config/database");
 const { verifyAccessToken } = require("../utils/jwt");
 const ApiError = require("../utils/ApiError");
+const { ACCESS_COOKIE, getCookie } = require("../utils/auth-cookies");
 
 function extractBearerToken(req) {
   const header = req.headers.authorization || "";
-  if (!header.startsWith("Bearer ")) return null;
-  return header.slice(7).trim();
+  if (header.startsWith("Bearer ")) return header.slice(7).trim();
+  return getCookie(req, ACCESS_COOKIE);
 }
 
 async function authenticate(req, res, next) {

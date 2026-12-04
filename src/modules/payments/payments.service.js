@@ -4,10 +4,9 @@ const ApiError = require("../../utils/ApiError");
 const { camelizeRow, camelizeRows } = require("../../utils/serializers");
 const { getStripe, isConfigured } = require("../../config/stripe");
 const ordersService = require("../orders/orders.service");
-const { transitionStage } = require("../../services/production-workflow.service");
+const { transitionStage, cancelJob } = require("../../services/production-workflow.service");
 const { ensureInvoice, updateInvoiceStatusForOrder } = require("../../services/invoice.service");
 const { createNotification, notifyRoles } = require("../../services/notification.service");
-const { sendOrderStatusEmail } = require("../../services/email.service");
 const { logAudit } = require("../../services/audit.service");
 
 function successUrl() {
@@ -33,7 +32,8 @@ async function upsertPendingPayment(client, order, session) {
     const updated = await client.query(
       `UPDATE payments
        SET provider = $2, provider_session_id = $3, amount = $4, currency = $5,
-           raw_event = $6, updated_at = NOW()
+           gst_amount = $6, tax_type = $7, gst_rate = $8,
+           raw_event = $9, updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
       [
@@ -42,6 +42,9 @@ async function upsertPendingPayment(client, order, session) {
         session.sessionId,
         order.total,
         order.currency,
+        order.gst,
+        order.tax_type,
+        order.gst_rate,
         session.raw || {},
       ]
     );
@@ -49,15 +52,32 @@ async function upsertPendingPayment(client, order, session) {
   }
 
   const inserted = await client.query(
-    `INSERT INTO payments (order_id, user_id, provider, provider_session_id, amount, currency, status, raw_event)
-     VALUES ($1,$2,$3,$4,$5,$6,'pending',$7)
+    `INSERT INTO payments (
+       order_id, user_id, provider, provider_session_id, amount, gst_amount,
+       tax_type, gst_rate, currency, status, raw_event
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10)
      RETURNING *`,
-    [order.id, order.user_id, session.provider, session.sessionId, order.total, order.currency, session.raw || {}]
+    [
+      order.id,
+      order.user_id,
+      session.provider,
+      session.sessionId,
+      order.total,
+      order.gst,
+      order.tax_type,
+      order.gst_rate,
+      order.currency,
+      session.raw || {},
+    ]
   );
   return camelizeRow(inserted.rows[0]);
 }
 
 async function createCheckout(orderId, userId, role) {
+  if (!env.onlinePaymentsEnabled) {
+    throw ApiError.conflict("Online payments are disabled. Choose Cash on Delivery.");
+  }
+
   const order = await loadOrderForUser(orderId, userId, role);
   if (order.status !== "pending_payment") {
     throw ApiError.conflict(`Checkout is not available when order status is ${order.status}`);
@@ -175,8 +195,11 @@ async function markOrderPaidInTransaction(client, orderId, data) {
            provider_payment_intent_id = COALESCE($3, provider_payment_intent_id),
            amount = $4,
            currency = $5,
-           receipt_url = COALESCE($6, receipt_url),
-           raw_event = $7,
+           gst_amount = $6,
+           tax_type = $7,
+           gst_rate = $8,
+           receipt_url = COALESCE($9, receipt_url),
+           raw_event = $10,
            paid_at = COALESCE(paid_at, NOW()),
            updated_at = NOW()
        WHERE id = $1
@@ -187,6 +210,9 @@ async function markOrderPaidInTransaction(client, orderId, data) {
         data.paymentIntentId || null,
         amount,
         currency,
+        order.gst,
+        order.tax_type,
+        order.gst_rate,
         data.receiptUrl || null,
         data.rawEvent || {},
       ]
@@ -196,8 +222,8 @@ async function markOrderPaidInTransaction(client, orderId, data) {
     const inserted = await client.query(
       `INSERT INTO payments (
          order_id, user_id, provider, provider_session_id, provider_payment_intent_id,
-         amount, currency, status, receipt_url, raw_event, paid_at
-       ) VALUES ($1,$2,'stripe',$3,$4,$5,$6,'paid',$7,$8,NOW())
+         amount, gst_amount, tax_type, gst_rate, currency, status, receipt_url, raw_event, paid_at
+       ) VALUES ($1,$2,'stripe',$3,$4,$5,$6,$7,$8,$9,'paid',$10,$11,NOW())
        RETURNING *`,
       [
         order.id,
@@ -205,6 +231,9 @@ async function markOrderPaidInTransaction(client, orderId, data) {
         data.providerSessionId || null,
         data.paymentIntentId || null,
         amount,
+        order.gst,
+        order.tax_type,
+        order.gst_rate,
         currency,
         data.receiptUrl || null,
         data.rawEvent || {},
@@ -223,7 +252,10 @@ async function markOrderPaidInTransaction(client, orderId, data) {
        VALUES ($1, 'paid', $2, 'Payment confirmed')`,
       [order.id, order.production_stage]
     );
-    await transitionStage(order.id, "order", client, { note: "Payment confirmed" });
+    await transitionStage(order.id, "order", client, {
+      note: "Payment confirmed",
+      allowOnHold: true,
+    });
   }
 
   await ensureInvoice(order.id, client);
@@ -232,7 +264,7 @@ async function markOrderPaidInTransaction(client, orderId, data) {
     body: `We received payment for order ${order.order_number}. Your order is now confirmed.`,
     type: "payment",
     data: { orderId: order.id, paymentId: payment.id },
-  });
+  }, client);
 
   return { order, payment };
 }
@@ -245,8 +277,6 @@ async function markOrderPaid(orderId, data) {
     type: "payment",
     data: { orderId: result.order.id, paymentId: result.payment.id },
   });
-  const userResult = await query("SELECT email, name FROM users WHERE id = $1", [result.order.user_id]);
-  if (userResult.rows[0]) sendOrderStatusEmail(userResult.rows[0], result.order, "paid");
   await logAudit({
     actorId: null,
     action: "payment.received",
@@ -270,6 +300,9 @@ async function getPaymentByOrder(orderId, userId, role) {
       orderNumber: order.order_number,
       status: order.status,
       total: order.total,
+      gst: order.gst,
+      taxType: order.tax_type,
+      gstRate: order.gst_rate,
       currency: order.currency,
     },
     payments,
@@ -362,10 +395,9 @@ async function handleWebhook(rawBody, signature) {
             [payment.order_id]
           );
           await updateInvoiceStatusForOrder(payment.order_id, "refunded", client);
-          await client.query(
-            "UPDATE production_jobs SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1",
-            [payment.order_id]
-          );
+          await cancelJob(payment.order_id, client, {
+            note: "Order refunded by Stripe",
+          });
           await client.query(
             `INSERT INTO order_status_history (order_id, status, note)
              VALUES ($1, 'refunded', 'Refund processed by Stripe')`,

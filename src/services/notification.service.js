@@ -1,7 +1,8 @@
 const { query } = require("../config/database");
 
-async function createNotification(userId, { title, body, type = "info", data = {} }) {
-  const result = await query(
+async function createNotification(userId, { title, body, type = "info", data = {} }, client = null) {
+  const db = client || { query };
+  const result = await db.query(
     `INSERT INTO notifications (user_id, title, body, type, data)
      VALUES ($1, $2, $3, $4, $5)
      RETURNING *`,
@@ -10,8 +11,9 @@ async function createNotification(userId, { title, body, type = "info", data = {
   return result.rows[0];
 }
 
-async function notifyRoles(roles, { title, body, type = "info", data = {} }) {
-  const result = await query(
+async function notifyRoles(roles, { title, body, type = "info", data = {} }, client = null) {
+  const db = client || { query };
+  const result = await db.query(
     `INSERT INTO notifications (user_id, title, body, type, data)
      SELECT id, $1, $2, $3, $4 FROM users WHERE role = ANY($5::text[]) AND status = 'active'
      RETURNING id`,

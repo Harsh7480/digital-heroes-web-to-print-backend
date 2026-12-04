@@ -15,6 +15,7 @@ const router = express.Router();
 
 router.use(authenticate);
 
+router.get("/", controller.listJobs);
 router.post(
   "/upload",
   csvUpload.single("file"),

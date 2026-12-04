@@ -1,17 +1,23 @@
 const { parse } = require("csv-parse/sync");
+const { TextDecoder } = require("node:util");
 const env = require("../config/env");
 const ApiError = require("../utils/ApiError");
 
 function parseCsv(buffer) {
   let records;
   try {
-    records = parse(buffer, {
+    if (buffer.includes(0)) throw new Error("CSV contains binary data");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    records = parse(text, {
       skip_empty_lines: true,
       relax_column_count: true,
       bom: true,
       trim: true,
     });
   } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) {
+      throw ApiError.badRequest("CSV must be valid UTF-8 text");
+    }
     throw ApiError.badRequest(`CSV could not be parsed: ${error.message}`);
   }
 
@@ -30,8 +36,17 @@ function parseCsv(buffer) {
   }
 
   const rows = [];
+  const errors = [];
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
+    if (record.length !== headers.length) {
+      errors.push({
+        rowNumber: index + 2,
+        column: null,
+        stage: "csv_parse",
+        message: `Row ${index + 2} has ${record.length} values; expected ${headers.length}.`,
+      });
+    }
     const row = {};
     headers.forEach((header, columnIndex) => {
       row[header] = String(record[columnIndex] ?? "").trim();
@@ -44,7 +59,7 @@ function parseCsv(buffer) {
     throw ApiError.badRequest(`CSV contains ${rows.length} rows. The maximum is ${env.maxCsvRows}.`);
   }
 
-  return { columns: headers, rows };
+  return { columns: headers, rows, errors };
 }
 
 function validateRows(rows, requiredColumns = [], uniqueColumns = []) {

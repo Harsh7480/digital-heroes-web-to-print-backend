@@ -6,10 +6,10 @@ const { getPagination, buildMeta } = require("../../utils/pagination");
 const { roundMoney } = require("../../utils/measure");
 const { nextOrderNumber } = require("../../utils/order-number");
 const pricingService = require("../pricing/pricing.service");
-const { ensureJob, transitionStage } = require("../../services/production-workflow.service");
+const { ensureJob, transitionStage, cancelJob } = require("../../services/production-workflow.service");
 const { createNotification, notifyRoles } = require("../../services/notification.service");
-const { sendOrderConfirmationEmail, sendOrderStatusEmail } = require("../../services/email.service");
 const { ensureInvoice } = require("../../services/invoice.service");
+const productionFiles = require("../production-files/production-files.service");
 
 const ORDER_STATUS_TRANSITIONS = {
   pending_payment: ["paid", "cancelled", "cancellation_requested"],
@@ -61,7 +61,10 @@ function attachItems(orders, itemsByOrder) {
 async function resolveProductId(item, client) {
   if (item.productId) return item.productId;
   const result = await client.query(
-    "SELECT id FROM products WHERE slug = $1 AND active = TRUE AND archived_at IS NULL",
+    `SELECT p.id
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     WHERE p.slug = $1 AND p.active = TRUE AND p.archived_at IS NULL AND c.active = TRUE`,
     [item.productSlug]
   );
   if (!result.rows[0]) throw ApiError.notFound(`Product not found: ${item.productSlug}`);
@@ -82,12 +85,19 @@ async function assertOwnedReferences(item, userId, role, client) {
   }
 
   if (item.uploadId) {
-    const upload = await client.query("SELECT id, user_id FROM uploads WHERE id = $1 AND deleted_at IS NULL", [
-      item.uploadId,
-    ]);
+    const upload = await client.query(
+      "SELECT id, user_id, kind, review_status FROM uploads WHERE id = $1 AND deleted_at IS NULL",
+      [item.uploadId]
+    );
     if (!upload.rows[0]) throw ApiError.unprocessable("Upload not found");
     if (role !== "admin" && upload.rows[0].user_id !== userId) {
       throw ApiError.forbidden("Upload does not belong to you");
+    }
+    if (upload.rows[0].kind !== "artwork") {
+      throw ApiError.unprocessable("Only artwork uploads can be attached to an order");
+    }
+    if (upload.rows[0].review_status === "changes_required") {
+      throw ApiError.conflict("This artwork needs changes before it can be used");
     }
   }
 }
@@ -102,11 +112,14 @@ function itemConfiguration(item) {
 }
 
 async function createOrder(userId, payload, role = "customer", req = null) {
+  const paymentMethod = payload.paymentMethod || "cod";
   const orderId = await withTransaction(async (client) => {
     const lines = [];
     let subtotal = 0;
     let discount = 0;
-    let vat = 0;
+    let gst = 0;
+    let gstRate = env.gstRate;
+    let taxType = env.taxType;
     let total = 0;
     let currency = env.currency;
 
@@ -126,7 +139,9 @@ async function createOrder(userId, payload, role = "customer", req = null) {
         unitPrice: pricing.unitPrice,
         subtotal: pricing.subtotal,
         discount: pricing.discount,
-        vat: pricing.vat,
+        gst: pricing.gst,
+        gstRate: pricing.gstRate,
+        taxType: pricing.taxType,
         total: pricing.total,
         designId: item.designId || null,
         uploadId: item.uploadId || null,
@@ -138,8 +153,9 @@ async function createOrder(userId, payload, role = "customer", req = null) {
             subtotal: pricing.subtotal,
             discountRate: pricing.discountRate,
             discount: pricing.discount,
-            vatRate: pricing.vatRate,
-            vat: pricing.vat,
+            taxType: pricing.taxType,
+            gstRate: pricing.gstRate,
+            gst: pricing.gst,
             total: pricing.total,
             tierLabel: pricing.tierLabel,
           },
@@ -149,23 +165,27 @@ async function createOrder(userId, payload, role = "customer", req = null) {
       currency = pricing.currency;
       subtotal += pricing.subtotal;
       discount += pricing.discount;
-      vat += pricing.vat;
+      gst += pricing.gst;
+      gstRate = pricing.gstRate;
+      taxType = pricing.taxType;
       total += pricing.total;
     }
 
     const orderNumber = await nextOrderNumber(client);
     const orderResult = await client.query(
       `INSERT INTO orders (
-         order_number, user_id, status, production_stage, subtotal, discount, vat, total,
+         order_number, user_id, status, production_stage, subtotal, discount, gst, tax_type, gst_rate, total,
          currency, shipping_address, billing_address, notes
-       ) VALUES ($1,$2,'pending_payment','quote',$3,$4,$5,$6,$7,$8,$9,$10)
+       ) VALUES ($1,$2,'pending_payment','quote',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         orderNumber,
         userId,
         roundMoney(subtotal),
         roundMoney(discount),
-        roundMoney(vat),
+        roundMoney(gst),
+        taxType,
+        gstRate,
         roundMoney(total),
         currency,
         payload.shippingAddress || {},
@@ -176,12 +196,29 @@ async function createOrder(userId, payload, role = "customer", req = null) {
 
     const order = orderResult.rows[0];
 
+    await client.query(
+      `INSERT INTO payments (
+         order_id, user_id, provider, amount, gst_amount, tax_type, gst_rate, currency, status, raw_event
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)`,
+      [
+        order.id,
+        userId,
+        paymentMethod,
+        order.total,
+        order.gst,
+        order.tax_type,
+        order.gst_rate,
+        order.currency,
+        { paymentMethod },
+      ]
+    );
+
     for (const line of lines) {
       await client.query(
         `INSERT INTO order_items (
            order_id, product_id, product_name, configuration, quantity, unit_price,
-           subtotal, discount, vat, total, design_id, upload_id
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+           subtotal, discount, gst, tax_type, gst_rate, total, design_id, upload_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
         [
           order.id,
           line.productId,
@@ -191,7 +228,9 @@ async function createOrder(userId, payload, role = "customer", req = null) {
           line.unitPrice,
           line.subtotal,
           line.discount,
-          line.vat,
+          line.gst,
+          line.taxType,
+          line.gstRate,
           line.total,
           line.designId,
           line.uploadId,
@@ -207,18 +246,22 @@ async function createOrder(userId, payload, role = "customer", req = null) {
 
     await ensureJob(order.id, client, { stage: "quote" });
 
-    const userResult = await client.query("SELECT email, name FROM users WHERE id = $1", [userId]);
-    const user = userResult.rows[0];
-    if (user) {
-      sendOrderConfirmationEmail(user, order);
-    }
-
-    await createNotification(userId, {
-      title: "Order received",
-      body: `Order ${order.order_number} has been created and is awaiting payment.`,
-      type: "order",
-      data: { orderId: order.id },
-    });
+    await client.query(
+      `INSERT INTO notifications (user_id, title, body, type, data)
+       VALUES ($1, 'Order received', $2, 'order', $3)`,
+      [userId, `Order ${order.order_number} has been created. Payment is due on delivery.`, { orderId: order.id }]
+    );
+    await client.query(
+      `INSERT INTO notifications (user_id, title, body, type, data)
+       SELECT id, $1, $2, 'order', $3 FROM users
+       WHERE role = ANY($4::text[]) AND status = 'active'`,
+      [
+        `New COD order ${order.order_number}`,
+        `A new order worth ${order.currency} ${order.total} is waiting for processing.`,
+        { orderId: order.id },
+        ["admin", "staff"],
+      ]
+    );
 
     return order.id;
   });
@@ -248,9 +291,27 @@ async function listUserOrders(userId, params = {}) {
     [...values, limit, offset]
   );
 
-  const itemsByOrder = await loadItemsForOrders(result.rows.map((row) => row.id));
+  const orderIds = result.rows.map((row) => row.id);
+  const itemsByOrder = await loadItemsForOrders(orderIds);
+  const payments = orderIds.length
+    ? await query(
+        `SELECT DISTINCT ON (order_id) order_id, provider, status, amount, currency, created_at
+         FROM payments
+         WHERE order_id = ANY($1::uuid[])
+         ORDER BY order_id, created_at DESC`,
+        [orderIds]
+      )
+    : { rows: [] };
+  const paymentsByOrder = payments.rows.reduce((acc, row) => {
+    acc[row.order_id] = camelizeRow(row);
+    return acc;
+  }, {});
+
   return {
-    orders: attachItems(result.rows, itemsByOrder),
+    orders: attachItems(result.rows, itemsByOrder).map((order) => ({
+      ...order,
+      payment: paymentsByOrder[order.id] || null,
+    })),
     meta: buildMeta({ page, limit, total: countResult.rows[0].total }),
   };
 }
@@ -292,6 +353,12 @@ async function getOrderStatus(orderId, userId, role) {
     "SELECT * FROM order_status_history WHERE order_id = $1 ORDER BY created_at ASC",
     [orderId]
   );
+  const productionHistory = job.rows[0]
+    ? await query(
+        "SELECT * FROM production_job_history WHERE job_id = $1 ORDER BY created_at ASC",
+        [job.rows[0].id]
+      )
+    : { rows: [] };
 
   return {
     orderId: order.id,
@@ -301,6 +368,7 @@ async function getOrderStatus(orderId, userId, role) {
     progress: job.rows[0]?.progress || 0,
     job: job.rows[0] ? camelizeRow(job.rows[0]) : null,
     history: camelizeRows(history.rows),
+    productionHistory: camelizeRows(productionHistory.rows),
     updatedAt: order.updated_at,
   };
 }
@@ -367,8 +435,12 @@ async function cancelOrder(orderId, userId, role, payload) {
         "UPDATE orders SET status = 'cancelled', cancellation_reason = $2, updated_at = NOW() WHERE id = $1",
         [orderId, payload.reason || "Cancelled before payment"]
       );
+      await cancelJob(orderId, client, {
+        actorId: userId,
+        note: payload.reason || "Order cancelled before payment",
+      });
       await client.query(
-        "UPDATE production_jobs SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1",
+        "UPDATE payments SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1 AND status = 'pending'",
         [orderId]
       );
       await client.query(
@@ -381,7 +453,7 @@ async function cancelOrder(orderId, userId, role, payload) {
         body: `Order ${order.order_number} was cancelled.`,
         type: "order",
         data: { orderId },
-      });
+      }, client);
       return;
     }
 
@@ -401,13 +473,13 @@ async function cancelOrder(orderId, userId, role, payload) {
         body: payload.reason || "Customer requested cancellation.",
         type: "order",
         data: { orderId },
-      });
+      }, client);
       await createNotification(order.user_id, {
         title: "Cancellation requested",
         body: `Your cancellation request for ${order.order_number} has been received.`,
         type: "order",
         data: { orderId },
-      });
+      }, client);
       return;
     }
 
@@ -478,6 +550,15 @@ async function adminListOrders(params = {}) {
 }
 
 async function updateOrderStatus(orderId, status, payload, actorId) {
+  if (status === "in_production") {
+    const readiness = await productionFiles.getProductionReadiness(orderId);
+    if (!readiness.eligible) {
+      throw ApiError.conflict("Order is not eligible to enter production", {
+        reasons: readiness.reasons,
+      });
+    }
+  }
+
   await withTransaction(async (client) => {
     const result = await client.query("SELECT * FROM orders WHERE id = $1 FOR UPDATE", [orderId]);
     const order = result.rows[0];
@@ -490,6 +571,17 @@ async function updateOrderStatus(orderId, status, payload, actorId) {
         currentStatus: order.status,
         allowedStatuses: allowed,
       });
+    }
+
+    if (status === "in_production") {
+      const readiness = await productionFiles.getProductionReadiness(orderId, client, {
+        verifyStoredAssets: false,
+      });
+      if (!readiness.eligible) {
+        throw ApiError.conflict("Order is not eligible to enter production", {
+          reasons: readiness.reasons,
+        });
+      }
     }
 
     const paidAt = ["paid", "in_production"].includes(status) ? new Date() : null;
@@ -509,41 +601,119 @@ async function updateOrderStatus(orderId, status, payload, actorId) {
       [orderId, status, order.production_stage, payload.note || null, actorId]
     );
 
-    if (status === "paid" && order.production_stage === "quote") {
-      await transitionStage(orderId, "order", client, { actorId, note: "Payment confirmed" });
+    if (status === "paid") {
+      await client.query(
+        `UPDATE payments
+         SET status = 'paid', paid_at = COALESCE(paid_at, NOW()), updated_at = NOW()
+         WHERE order_id = $1 AND status = 'pending'`,
+        [orderId]
+      );
+    } else if (status === "cancelled") {
+      await client.query(
+        "UPDATE payments SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1 AND status = 'pending'",
+        [orderId]
+      );
     }
-    if (status === "in_production") {
-      await transitionStage(orderId, "production", client, {
+
+    if (status === "paid" && order.production_stage === "quote") {
+      await transitionStage(orderId, "order", client, {
         actorId,
-        note: payload.note || "Moved to production",
-        force: true,
+        note: "Payment confirmed",
+        allowOnHold: true,
       });
     }
-    if (["shipped", "delivered"].includes(status)) {
+    if (status === "in_production") {
+      await transitionStage(orderId, "in_production", client, {
+        actorId,
+        note: payload.note || "Moved to production",
+      });
+    }
+    if (status === "shipped") {
+      await transitionStage(orderId, "dispatched", client, {
+        actorId,
+        note: payload.note || "Order dispatched",
+      });
+    }
+    if (status === "delivered") {
       await transitionStage(orderId, "completed", client, {
         actorId,
-        note: payload.note || `Order ${status}`,
-        force: true,
+        note: payload.note || "Order delivered",
       });
     }
     if (["cancelled", "refunded"].includes(status)) {
-      await client.query("UPDATE production_jobs SET status = 'cancelled', updated_at = NOW() WHERE order_id = $1", [
-        orderId,
-      ]);
+      await cancelJob(orderId, client, {
+        actorId,
+        note: payload.note || `Order ${status}`,
+      });
     }
 
-    await createNotification(order.user_id, {
-      title: `Order ${order.order_number} updated`,
-      body: `Your order status is now ${status.replaceAll("_", " ")}.`,
-      type: "order",
-      data: { orderId, status },
-    });
+    await client.query(
+      `INSERT INTO notifications (user_id, title, body, type, data)
+       VALUES ($1, $2, $3, 'order', $4)`,
+      [
+        order.user_id,
+        `Order ${order.order_number} updated`,
+        `Your order status is now ${status.replaceAll("_", " ")}.`,
+        { orderId, status },
+      ]
+    );
+    await client.query(
+      `INSERT INTO notifications (user_id, title, body, type, data)
+       SELECT id, $1, $2, 'production', $3 FROM users
+       WHERE role = ANY($4::text[]) AND status = 'active'`,
+      [
+        `Order ${order.order_number} moved to ${status.replaceAll("_", " ")}`,
+        payload.note || `The order status was updated to ${status.replaceAll("_", " ")}.`,
+        { orderId, status },
+        ["admin", "staff"],
+      ]
+    );
   });
 
   const order = await getOrder(orderId, null, "admin");
-  const userResult = await query("SELECT email, name FROM users WHERE id = $1", [order.userId]);
-  if (userResult.rows[0]) sendOrderStatusEmail(userResult.rows[0], order, status);
   return order;
+}
+
+async function updateItemArtwork(orderId, itemId, userId, uploadId) {
+  return withTransaction(async (client) => {
+    const orderResult = await client.query(
+      "SELECT id, user_id, status FROM orders WHERE id = $1 FOR UPDATE",
+      [orderId]
+    );
+    const order = orderResult.rows[0];
+    if (!order) throw ApiError.notFound("Order not found");
+    if (order.user_id !== userId) throw ApiError.forbidden("You cannot update this order");
+    if (!["pending_payment", "paid"].includes(order.status)) {
+      throw ApiError.conflict("Artwork can no longer be changed for this order");
+    }
+
+    const itemResult = await client.query(
+      "SELECT id FROM order_items WHERE id = $1 AND order_id = $2 FOR UPDATE",
+      [itemId, orderId]
+    );
+    if (!itemResult.rows[0]) throw ApiError.notFound("Order item not found");
+
+    if (uploadId) {
+      const uploadResult = await client.query(
+        "SELECT id, kind, review_status FROM uploads WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        [uploadId, userId]
+      );
+      const upload = uploadResult.rows[0];
+      if (!upload) throw ApiError.unprocessable("Artwork upload not found");
+      if (upload.kind !== "artwork") {
+        throw ApiError.unprocessable("Only artwork uploads can be attached to an order");
+      }
+      if (upload.review_status === "changes_required") {
+        throw ApiError.conflict("This artwork needs changes before it can be used");
+      }
+    }
+
+    const updated = await client.query(
+      "UPDATE order_items SET upload_id = $3 WHERE id = $1 AND order_id = $2 RETURNING *",
+      [itemId, orderId, uploadId]
+    );
+    return camelizeRow(updated.rows[0]);
+  });
 }
 
 module.exports = {
@@ -556,6 +726,7 @@ module.exports = {
   cancelOrder,
   adminListOrders,
   updateOrderStatus,
+  updateItemArtwork,
   ORDER_STATUS_TRANSITIONS,
   canAccessOrder,
   loadOrder,

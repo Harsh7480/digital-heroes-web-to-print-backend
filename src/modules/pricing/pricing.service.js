@@ -3,15 +3,54 @@ const env = require("../../config/env");
 const ApiError = require("../../utils/ApiError");
 const { toMillimeters, roundMoney, round } = require("../../utils/measure");
 const { camelizeRow, camelizeRows } = require("../../utils/serializers");
+const { calculateGST } = require("../../services/tax.service");
+
+const OPTION_GROUPS = [
+  { groupType: "size", configKeys: ["size"], outputKey: "size" },
+  { groupType: "material", configKeys: ["material", "stock"], outputKey: "material" },
+  { groupType: "finish", configKeys: ["finish"], outputKey: "finish" },
+  { groupType: "turnaround", configKeys: ["turnaround"], outputKey: "turnaround" },
+  { groupType: "orientation", configKeys: ["orientation"], outputKey: "orientation" },
+  { groupType: "shape", configKeys: ["shape"], outputKey: "shape" },
+  { groupType: "adhesive", configKeys: ["adhesive"], outputKey: "adhesive" },
+  { groupType: "ink_color", configKeys: ["inkColor", "ink_color"], outputKey: "inkColor" },
+  { groupType: "numbering", configKeys: ["numbering"], outputKey: "numbering" },
+  { groupType: "mounting", configKeys: ["mounting"], outputKey: "mounting" },
+  { groupType: "handle_type", configKeys: ["handleType", "handle_type"], outputKey: "handleType" },
+  { groupType: "engraving", configKeys: ["engraving"], outputKey: "engraving" },
+  { groupType: "ribbon", configKeys: ["ribbon"], outputKey: "ribbon" },
+  { groupType: "thickness", configKeys: ["thickness"], outputKey: "thickness" },
+  { groupType: "wood_type", configKeys: ["woodType", "wood_type"], outputKey: "woodType" },
+  { groupType: "design", configKeys: ["design"], outputKey: "design" },
+];
 
 function executor(client) {
   return client || { query };
 }
 
+function calculateRawUnitPrice(basePrice, selectedOptions) {
+  const optionCharges = selectedOptions.reduce(
+    (sum, option) => sum + option.priceAdd,
+    0
+  );
+  const optionMultiplier = selectedOptions.reduce(
+    (product, option) => product * option.multiplier,
+    1
+  );
+  return (Number(basePrice) + optionCharges) * optionMultiplier;
+}
+
+function calculateOptionUnitPrice(basePrice, selectedOptions) {
+  return roundMoney(calculateRawUnitPrice(basePrice, selectedOptions));
+}
+
 async function loadProduct(productId, client) {
   const db = executor(client);
   const result = await db.query(
-    "SELECT * FROM products WHERE id = $1 AND active = TRUE AND archived_at IS NULL",
+    `SELECT p.*
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     WHERE p.id = $1 AND p.active = TRUE AND p.archived_at IS NULL AND c.active = TRUE`,
     [productId]
   );
   const product = result.rows[0];
@@ -117,21 +156,30 @@ async function calculatePrice(params, client = null) {
   const options = await loadOptions(product.id, client);
   const dimension = computeDimensionMultiplier(product, config);
 
-  const size = dimension
-    ? { multiplier: dimension.multiplier, priceAdd: 0, label: "Custom size" }
-    : resolveOption(options, "size", config.size);
-  const material = resolveOption(options, "material", config.material || config.stock);
-  const finish = resolveOption(options, "finish", config.finish);
-  const turnaround = resolveOption(options, "turnaround", config.turnaround);
-  const orientation = resolveOption(options, "orientation", config.orientation);
+  const selected = {};
+  for (const group of OPTION_GROUPS) {
+    const label = group.configKeys
+      .map((key) => config[key])
+      .find((value) => value !== undefined && value !== null && value !== "");
+    selected[group.outputKey] =
+      group.groupType === "size" && dimension
+        ? { multiplier: dimension.multiplier, priceAdd: 0, label: "Custom size" }
+        : resolveOption(options, group.groupType, label);
+  }
 
-  let rawUnit =
-    Number(product.base_price) *
-    size.multiplier *
-    material.multiplier *
-    orientation.multiplier;
-  rawUnit += material.priceAdd + finish.priceAdd + orientation.priceAdd;
-  rawUnit *= turnaround.multiplier;
+  const requiredGroups = Array.isArray(product.metadata?.configuration_fields)
+    ? product.metadata.configuration_fields
+    : [];
+  for (const requiredGroup of requiredGroups) {
+    const group = OPTION_GROUPS.find((optionGroup) => optionGroup.groupType === requiredGroup);
+    if (group && !selected[group.outputKey].label) {
+      throw ApiError.unprocessable(`Select ${requiredGroup} for ${product.name}`, {
+        groupType: requiredGroup,
+      });
+    }
+  }
+
+  const rawUnit = calculateRawUnitPrice(product.base_price, Object.values(selected));
 
   const unitPrice = roundMoney(rawUnit);
   const subtotal = roundMoney(rawUnit * quantity);
@@ -139,8 +187,8 @@ async function calculatePrice(params, client = null) {
   const discountRate = discountRule ? Number(discountRule.rate) : 0;
   const discount = roundMoney(subtotal * discountRate);
   const taxable = roundMoney(subtotal - discount);
-  const vat = roundMoney(taxable * env.vatRate);
-  const total = roundMoney(taxable + vat);
+  const gst = calculateGST(taxable, env.gstRate);
+  const total = gst.totalAmount;
 
   return {
     productId: product.id,
@@ -152,8 +200,9 @@ async function calculatePrice(params, client = null) {
     subtotal,
     discountRate,
     discount,
-    vatRate: env.vatRate,
-    vat,
+    taxType: env.taxType,
+    gstRate: gst.gstRate,
+    gst: gst.gstAmount,
     total,
     tierLabel: discountRule ? discountRule.name : "Standard rate",
     configuration: {
@@ -161,11 +210,10 @@ async function calculatePrice(params, client = null) {
       height: config.height ?? null,
       unit: config.unit || "mm",
       dimensions: dimension,
-      size: size.label,
-      material: material.label,
-      finish: finish.label,
-      turnaround: turnaround.label,
-      orientation: orientation.label,
+      ...Object.fromEntries(
+        Object.entries(selected).map(([key, option]) => [key, option.label])
+      ),
+      stock: selected.material.label,
     },
   };
 }
@@ -298,4 +346,5 @@ module.exports = {
   deleteRule,
   loadProduct,
   loadOptions,
+  calculateOptionUnitPrice,
 };

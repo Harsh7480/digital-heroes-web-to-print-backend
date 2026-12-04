@@ -88,7 +88,8 @@ async function readStoredFile({ provider, category, storagePath }) {
 async function deleteStoredFile({ provider, category, storagePath }) {
   if (provider === "supabase") {
     const supabase = getSupabase();
-    await supabase.storage.from(env.supabaseStorageBucket).remove([storagePath]);
+    const { error } = await supabase.storage.from(env.supabaseStorageBucket).remove([storagePath]);
+    if (error) throw new Error(`Supabase file deletion failed: ${error.message}`);
     return;
   }
   const absolutePath = getAbsolutePath({ category, storagePath });

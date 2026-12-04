@@ -3,6 +3,11 @@ const { sendSuccess, sendCreated } = require("../../utils/response");
 const { logAudit } = require("../../services/audit.service");
 const service = require("./proofs.service");
 
+const listAdmin = asyncHandler(async (req, res) => {
+  const result = await service.listAdminProofs(req.validatedQuery);
+  return sendSuccess(res, result.proofs, 200, result.meta);
+});
+
 const submit = asyncHandler(async (req, res) => {
   const proof = await service.submitProof(req.user.id, req.user.role, req.body, req);
   await logAudit({
@@ -58,6 +63,7 @@ const versions = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  listAdmin,
   submit,
   listByOrder,
   getById,

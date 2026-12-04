@@ -16,10 +16,13 @@ function getTransporter() {
   return transporter;
 }
 
+function isEmailConfigured() {
+  return Boolean(env.smtpHost);
+}
+
 async function sendMail({ to, subject, text, html }) {
   const mailer = getTransporter();
   if (!mailer) {
-    console.log(`[email:dev] To: ${to} | Subject: ${subject}\n${text || ""}`);
     return { delivered: false, reason: "SMTP not configured" };
   }
 
@@ -85,6 +88,7 @@ async function sendOrderStatusEmail(user, order, status) {
 
 module.exports = {
   sendMail,
+  isEmailConfigured,
   sendWelcomeEmail,
   sendPasswordResetEmail,
   sendOrderConfirmationEmail,

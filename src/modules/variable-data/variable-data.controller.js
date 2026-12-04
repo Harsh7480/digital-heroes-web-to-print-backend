@@ -3,6 +3,11 @@ const { sendSuccess, sendCreated } = require("../../utils/response");
 const { logAudit } = require("../../services/audit.service");
 const service = require("./variable-data.service");
 
+const listJobs = asyncHandler(async (req, res) => {
+  const jobs = await service.listJobs(req.user.id, req.user.role);
+  return sendSuccess(res, jobs);
+});
+
 const uploadCsv = asyncHandler(async (req, res) => {
   const result = await service.uploadCsv(req.user.id, req.file, req.body);
   await logAudit({
@@ -55,6 +60,7 @@ const getFiles = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  listJobs,
   uploadCsv,
   validateJob,
   getPreview,

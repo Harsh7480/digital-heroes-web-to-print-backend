@@ -10,14 +10,37 @@ const GROUP_TO_KEY = {
   finish: "finishes",
   turnaround: "turnaround",
   orientation: "orientations",
+  shape: "shapes",
+  adhesive: "adhesives",
+  ink_color: "inkColors",
+  numbering: "numberings",
+  mounting: "mountings",
+  handle_type: "handleTypes",
+  engraving: "engravings",
+  ribbon: "ribbons",
+  thickness: "thicknesses",
+  wood_type: "woodTypes",
+  design: "designs",
 };
 
 const OPTION_FIELDS = {
   sizes: "size",
   materials: "material",
+  stocks: "material",
   finishes: "finish",
   turnaround: "turnaround",
   orientations: "orientation",
+  shapes: "shape",
+  adhesives: "adhesive",
+  inkColors: "ink_color",
+  numberings: "numbering",
+  mountings: "mounting",
+  handleTypes: "handle_type",
+  engravings: "engraving",
+  ribbons: "ribbon",
+  thicknesses: "thickness",
+  woodTypes: "wood_type",
+  designs: "design",
 };
 
 function mapProduct(row) {
@@ -36,6 +59,17 @@ function groupOptions(rows) {
     finishes: [],
     turnaround: [],
     orientations: [],
+    shapes: [],
+    adhesives: [],
+    inkColors: [],
+    numberings: [],
+    mountings: [],
+    handleTypes: [],
+    engravings: [],
+    ribbons: [],
+    thicknesses: [],
+    woodTypes: [],
+    designs: [],
   };
 
   for (const row of rows) {
@@ -44,6 +78,7 @@ function groupOptions(rows) {
     if (key) groups[key].push(option);
   }
 
+  groups.materials = groups.stocks;
   return groups;
 }
 
@@ -69,10 +104,14 @@ async function listProducts(params = {}) {
   const values = [];
 
   if (!includeInactive) {
-    conditions.push("p.active = TRUE", "p.archived_at IS NULL");
+    conditions.push("p.active = TRUE", "p.archived_at IS NULL", "c.active = TRUE");
   } else if (params.active !== undefined) {
     values.push(params.active);
     conditions.push(`p.active = $${values.length}`);
+  }
+
+  if (params.archived !== undefined) {
+    conditions.push(params.archived ? "p.archived_at IS NOT NULL" : "p.archived_at IS NULL");
   }
 
   if (params.category) {
@@ -116,7 +155,7 @@ async function listProducts(params = {}) {
 
   const dataValues = [...values, limit, offset];
   const result = await query(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+    `SELECT p.*, c.name AS category_name, c.slug AS category_slug, c.active AS category_active
      FROM products p
      JOIN categories c ON c.id = p.category_id
      ${where}
@@ -131,12 +170,30 @@ async function listProducts(params = {}) {
   };
 }
 
+async function getAdminProductSummary() {
+  const result = await query(
+    `SELECT
+       COUNT(*) FILTER (WHERE archived_at IS NULL)::int AS total_products,
+       COUNT(*) FILTER (WHERE active = TRUE AND archived_at IS NULL)::int AS active_products,
+       COALESCE(AVG(base_price) FILTER (WHERE archived_at IS NULL), 0)::numeric AS average_base_price,
+       (SELECT COUNT(*)::int FROM categories WHERE active = TRUE) AS active_categories
+     FROM products`
+  );
+  const summary = camelizeRow(result.rows[0]);
+  return {
+    ...summary,
+    averageBasePrice: Number(summary.averageBasePrice),
+  };
+}
+
 async function getProductById(id, includeInactive = false) {
   const result = await query(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+    `SELECT p.*, c.name AS category_name, c.slug AS category_slug, c.active AS category_active
      FROM products p
      JOIN categories c ON c.id = p.category_id
-     WHERE p.id = $1 ${includeInactive ? "" : "AND p.active = TRUE AND p.archived_at IS NULL"}`,
+     WHERE p.id = $1 ${
+       includeInactive ? "" : "AND p.active = TRUE AND p.archived_at IS NULL AND c.active = TRUE"
+     }`,
     [id]
   );
 
@@ -150,10 +207,10 @@ async function getProductById(id, includeInactive = false) {
 
 async function getProductBySlug(slug) {
   const result = await query(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+    `SELECT p.*, c.name AS category_name, c.slug AS category_slug, c.active AS category_active
      FROM products p
      JOIN categories c ON c.id = p.category_id
-     WHERE p.slug = $1 AND p.active = TRUE AND p.archived_at IS NULL`,
+     WHERE p.slug = $1 AND p.active = TRUE AND p.archived_at IS NULL AND c.active = TRUE`,
     [slug]
   );
 
@@ -169,13 +226,20 @@ async function resolveCategoryId(client, payload) {
   let result;
 
   if (payload.categoryId) {
-    result = await client.query("SELECT id FROM categories WHERE id = $1", [payload.categoryId]);
+    result = await client.query(
+      "SELECT id FROM categories WHERE id = $1 AND active = TRUE",
+      [payload.categoryId]
+    );
   } else if (payload.categorySlug) {
-    result = await client.query("SELECT id FROM categories WHERE slug = $1", [payload.categorySlug]);
+    result = await client.query(
+      "SELECT id FROM categories WHERE slug = $1 AND active = TRUE",
+      [payload.categorySlug]
+    );
   } else if (payload.categoryName) {
-    result = await client.query("SELECT id FROM categories WHERE LOWER(name) = LOWER($1)", [
-      payload.categoryName,
-    ]);
+    result = await client.query(
+      "SELECT id FROM categories WHERE LOWER(name) = LOWER($1) AND active = TRUE",
+      [payload.categoryName]
+    );
   }
 
   if (!result?.rows[0]) throw ApiError.unprocessable("Category not found");
@@ -183,10 +247,13 @@ async function resolveCategoryId(client, payload) {
 }
 
 async function replaceOptions(client, productId, options) {
+  const replacedGroups = new Set();
   for (const [key, groupType] of Object.entries(OPTION_FIELDS)) {
+    if (replacedGroups.has(groupType)) continue;
     const items = options[key];
     if (!Array.isArray(items)) continue;
 
+    replacedGroups.add(groupType);
     await client.query("DELETE FROM product_options WHERE product_id = $1 AND group_type = $2", [
       productId,
       groupType,
@@ -354,8 +421,157 @@ async function addProductOptions(productId, payload) {
   });
 }
 
+async function listAdminProductOptions(productId) {
+  const productResult = await query("SELECT id FROM products WHERE id = $1", [productId]);
+  if (!productResult.rows[0]) throw ApiError.notFound("Product not found");
+
+  const result = await query(
+    `SELECT id, product_id, group_type, label, multiplier, price_add, sort_order, active,
+            created_at, updated_at
+     FROM product_options
+     WHERE product_id = $1
+     ORDER BY group_type, sort_order, label`,
+    [productId]
+  );
+  return camelizeRows(result.rows);
+}
+
+async function updateProductOption(productId, optionId, payload) {
+  const columns = {
+    groupType: "group_type",
+    label: "label",
+    multiplier: "multiplier",
+    priceAdd: "price_add",
+    sortOrder: "sort_order",
+    active: "active",
+  };
+  const assignments = [];
+  const values = [];
+
+  for (const [key, column] of Object.entries(columns)) {
+    if (payload[key] !== undefined) {
+      values.push(payload[key]);
+      assignments.push(`${column} = $${values.length}`);
+    }
+  }
+
+  values.push(optionId, productId);
+  try {
+    const result = await query(
+      `UPDATE product_options SET ${assignments.join(", ")}, updated_at = NOW()
+       WHERE id = $${values.length - 1} AND product_id = $${values.length}
+       RETURNING id, product_id, group_type, label, multiplier, price_add, sort_order, active,
+                 created_at, updated_at`,
+      values
+    );
+    if (result.rows[0]) return camelizeRow(result.rows[0]);
+  } catch (error) {
+    if (error.code === "23505") {
+      throw ApiError.conflict("An option with this label already exists in the selected group");
+    }
+    throw error;
+  }
+
+  const productResult = await query("SELECT id FROM products WHERE id = $1", [productId]);
+  if (!productResult.rows[0]) throw ApiError.notFound("Product not found");
+  throw ApiError.notFound("Product option not found");
+}
+
+async function deleteProductOption(productId, optionId) {
+  const result = await query(
+    "DELETE FROM product_options WHERE id = $1 AND product_id = $2 RETURNING id",
+    [optionId, productId]
+  );
+  if (result.rows[0]) return { id: result.rows[0].id };
+
+  const productResult = await query("SELECT id FROM products WHERE id = $1", [productId]);
+  if (!productResult.rows[0]) throw ApiError.notFound("Product not found");
+  throw ApiError.notFound("Product option not found");
+}
+
+async function getPrintSpecifications(productId) {
+  const productResult = await query("SELECT metadata FROM products WHERE id = $1", [productId]);
+  if (!productResult.rows[0]) throw ApiError.notFound("Product not found");
+
+  const options = await query(
+    "SELECT label FROM product_options WHERE product_id = $1 AND group_type = 'size' AND active = TRUE ORDER BY sort_order, label",
+    [productId]
+  );
+  const requiredSizeLabels = options.rows.length
+    ? options.rows.map((row) => row.label)
+    : ["default"];
+  const specifications = productResult.rows[0].metadata?.printSpecifications || {};
+  const missingSizeLabels = requiredSizeLabels.filter(
+    (label) => specifications[String(label).trim().toLowerCase()]?.adminConfirmed !== true
+  );
+
+  return {
+    productId,
+    requiredSizeLabels,
+    missingSizeLabels,
+    needsAdminConfirmation: missingSizeLabels.length > 0,
+    specifications,
+  };
+}
+
+async function setPrintSpecification(productId, payload, actorId) {
+  const key = payload.sizeLabel.trim().toLowerCase();
+  const confirmedAt = new Date().toISOString();
+  await withTransaction(async (client) => {
+    const productResult = await client.query(
+      "SELECT metadata FROM products WHERE id = $1 FOR UPDATE",
+      [productId]
+    );
+    if (!productResult.rows[0]) throw ApiError.notFound("Product not found");
+
+    const sizeOptions = await client.query(
+      "SELECT label FROM product_options WHERE product_id = $1 AND group_type = 'size' AND active = TRUE ORDER BY sort_order, label",
+      [productId]
+    );
+    if (sizeOptions.rows.length) {
+      const allowedLabels = sizeOptions.rows.map((row) => row.label);
+      if (!allowedLabels.some((label) => label.toLowerCase() === key)) {
+        throw ApiError.unprocessable("Print specification size must match an active product size option", {
+          allowedLabels,
+        });
+      }
+    } else if (key !== "default") {
+      throw ApiError.unprocessable("Products without size options use the 'default' print specification");
+    }
+
+    const metadata = productResult.rows[0].metadata || {};
+    const specifications =
+      metadata.printSpecifications && typeof metadata.printSpecifications === "object"
+        && !Array.isArray(metadata.printSpecifications)
+        ? metadata.printSpecifications
+        : {};
+    const printSpecification = {
+      ...payload,
+      sizeLabel: sizeOptions.rows.find((row) => row.label.toLowerCase() === key)?.label || "default",
+      adminConfirmed: true,
+      confirmedBy: actorId,
+      confirmedAt,
+    };
+    const updatedMetadata = {
+      ...metadata,
+      printSpecifications: {
+        ...specifications,
+        [key]: printSpecification,
+      },
+    };
+
+    await client.query("UPDATE products SET metadata = $2::jsonb, updated_at = NOW() WHERE id = $1", [
+      productId,
+      JSON.stringify(updatedMetadata),
+    ]);
+  });
+
+  return getPrintSpecifications(productId);
+}
+
 module.exports = {
   listProducts,
+  getAdminProductSummary,
   getProductById,
   getProductBySlug,
   getProductOptions,
@@ -363,6 +579,11 @@ module.exports = {
   updateProduct,
   archiveProduct,
   addProductOptions,
+  listAdminProductOptions,
+  updateProductOption,
+  deleteProductOption,
+  getPrintSpecifications,
+  setPrintSpecification,
   mapProduct,
   groupOptions,
   GROUP_TO_KEY,

@@ -28,10 +28,19 @@ const createOrderSchema = z.object({
   shippingAddress: z.record(z.any()).optional(),
   billingAddress: z.record(z.any()).optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
+  paymentMethod: z.enum(["cod"]).default("cod"),
 });
 
 const orderIdParamsSchema = z.object({
   id: z.string().uuid(),
+});
+
+const orderItemParamsSchema = orderIdParamsSchema.extend({
+  itemId: z.string().uuid(),
+});
+
+const orderItemArtworkSchema = z.object({
+  uploadId: z.string().uuid().nullable(),
 });
 
 const listOrdersQuerySchema = z.object({
@@ -80,6 +89,8 @@ const updateOrderStatusSchema = z.object({
 module.exports = {
   createOrderSchema,
   orderIdParamsSchema,
+  orderItemParamsSchema,
+  orderItemArtworkSchema,
   listOrdersQuerySchema,
   adminListOrdersQuerySchema,
   cancelOrderSchema,

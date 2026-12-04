@@ -186,12 +186,18 @@ CREATE TABLE IF NOT EXISTS orders (
   order_number TEXT NOT NULL UNIQUE,
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (status IN ('pending_payment', 'paid', 'in_production', 'shipped', 'delivered', 'cancellation_requested', 'cancelled', 'refunded')),
-  production_stage TEXT NOT NULL DEFAULT 'quote' CHECK (production_stage IN ('quote', 'order', 'artwork', 'proof', 'production', 'completed')),
+  production_stage TEXT NOT NULL DEFAULT 'quote' CHECK (production_stage IN (
+    'quote', 'order', 'artwork', 'proof', 'production',
+    'awaiting_review', 'awaiting_proof_approval', 'ready_for_production',
+    'in_production', 'quality_check', 'ready_for_dispatch', 'dispatched', 'completed'
+  )),
   subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
   discount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  vat NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  gst NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  tax_type TEXT NOT NULL DEFAULT 'GST',
+  gst_rate NUMERIC(8, 4) NOT NULL DEFAULT 0.18,
   total NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  currency TEXT NOT NULL DEFAULT 'GBP',
+  currency TEXT NOT NULL DEFAULT 'INR',
   shipping_address JSONB NOT NULL DEFAULT '{}'::jsonb,
   billing_address JSONB NOT NULL DEFAULT '{}'::jsonb,
   notes TEXT,
@@ -217,7 +223,9 @@ CREATE TABLE IF NOT EXISTS order_items (
   unit_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
   subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
   discount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  vat NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  gst NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  tax_type TEXT NOT NULL DEFAULT 'GST',
+  gst_rate NUMERIC(8, 4) NOT NULL DEFAULT 0.18,
   total NUMERIC(12, 2) NOT NULL DEFAULT 0,
   design_id UUID REFERENCES designs(id) ON DELETE SET NULL,
   upload_id UUID REFERENCES uploads(id) ON DELETE SET NULL,
@@ -247,7 +255,10 @@ CREATE TABLE IF NOT EXISTS payments (
   provider_session_id TEXT,
   provider_payment_intent_id TEXT,
   amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  currency TEXT NOT NULL DEFAULT 'GBP',
+  gst_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  tax_type TEXT NOT NULL DEFAULT 'GST',
+  gst_rate NUMERIC(8, 4) NOT NULL DEFAULT 0.18,
+  currency TEXT NOT NULL DEFAULT 'INR',
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'failed', 'refunded', 'cancelled')),
   receipt_url TEXT,
   raw_event JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -265,7 +276,10 @@ CREATE TABLE IF NOT EXISTS invoices (
   order_id UUID NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
   invoice_number TEXT NOT NULL UNIQUE,
   amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  currency TEXT NOT NULL DEFAULT 'GBP',
+  gst_amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  tax_type TEXT NOT NULL DEFAULT 'GST',
+  gst_rate NUMERIC(8, 4) NOT NULL DEFAULT 0.18,
+  currency TEXT NOT NULL DEFAULT 'INR',
   status TEXT NOT NULL DEFAULT 'due' CHECK (status IN ('due', 'paid', 'refunded', 'cancelled')),
   due_date DATE,
   issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -299,7 +313,11 @@ CREATE TABLE IF NOT EXISTS production_jobs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   order_id UUID NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
   order_item_id UUID REFERENCES order_items(id) ON DELETE SET NULL,
-  stage TEXT NOT NULL DEFAULT 'quote' CHECK (stage IN ('quote', 'order', 'artwork', 'proof', 'production', 'completed')),
+  stage TEXT NOT NULL DEFAULT 'quote' CHECK (stage IN (
+    'quote', 'order', 'artwork', 'proof', 'production',
+    'awaiting_review', 'awaiting_proof_approval', 'ready_for_production',
+    'in_production', 'quality_check', 'ready_for_dispatch', 'dispatched', 'completed'
+  )),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'on_hold', 'completed', 'cancelled')),
   progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
   priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
@@ -332,6 +350,9 @@ CREATE TABLE IF NOT EXISTS production_files (
   order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
   job_id UUID REFERENCES production_jobs(id) ON DELETE SET NULL,
   order_item_id UUID REFERENCES order_items(id) ON DELETE SET NULL,
+  design_id UUID REFERENCES designs(id) ON DELETE SET NULL,
+  proof_id UUID REFERENCES proofs(id) ON DELETE SET NULL,
+  generation_id UUID NOT NULL DEFAULT gen_random_uuid(),
   file_type TEXT NOT NULL CHECK (file_type IN ('pdf', 'png')),
   file_name TEXT NOT NULL,
   storage_provider TEXT NOT NULL DEFAULT 'local',
@@ -347,6 +368,9 @@ CREATE TABLE IF NOT EXISTS production_files (
 CREATE INDEX IF NOT EXISTS idx_production_files_order_id ON production_files(order_id);
 CREATE INDEX IF NOT EXISTS idx_production_files_job_id ON production_files(job_id);
 CREATE INDEX IF NOT EXISTS idx_production_files_type ON production_files(file_type);
+CREATE INDEX IF NOT EXISTS idx_production_files_design_id ON production_files(design_id);
+CREATE INDEX IF NOT EXISTS idx_production_files_proof_id ON production_files(proof_id);
+CREATE INDEX IF NOT EXISTS idx_production_files_generation_id ON production_files(generation_id);
 
 CREATE TABLE IF NOT EXISTS variable_data_jobs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

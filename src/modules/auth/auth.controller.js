@@ -1,25 +1,55 @@
 const asyncHandler = require("../../utils/asyncHandler");
 const { sendSuccess, sendCreated } = require("../../utils/response");
 const authService = require("./auth.service");
+const { REFRESH_COOKIE, getCookie, setAuthCookies, clearAuthCookies } = require("../../utils/auth-cookies");
+
+function removeTokens(result) {
+  const { tokens, ...publicResult } = result;
+  if (tokens) return { tokens, publicResult };
+  return { tokens: null, publicResult };
+}
 
 const register = asyncHandler(async (req, res) => {
   const result = await authService.register(req.body, req);
-  return sendCreated(res, result, { message: "Account created" });
+  const { tokens, publicResult } = removeTokens(result);
+  setAuthCookies(res, tokens);
+  return sendCreated(res, publicResult, { message: "Account created" });
 });
 
 const login = asyncHandler(async (req, res) => {
   const result = await authService.login(req.body, req);
-  return sendSuccess(res, result, 200, { message: "Signed in" });
+  const { tokens, publicResult } = removeTokens(result);
+  setAuthCookies(res, tokens);
+  return sendSuccess(res, publicResult, 200, { message: "Signed in" });
+});
+
+const adminLogin = asyncHandler(async (req, res) => {
+  const result = await authService.login(req.body, req, "admin");
+  const { tokens, publicResult } = removeTokens(result);
+  setAuthCookies(res, tokens);
+  return sendSuccess(res, publicResult, 200, { message: "Signed in" });
 });
 
 const logout = asyncHandler(async (req, res) => {
-  const result = await authService.logout(req.body, req);
+  let result;
+  try {
+    result = await authService.logout(
+      { refreshToken: req.body?.refreshToken || getCookie(req, REFRESH_COOKIE) },
+      req
+    );
+  } finally {
+    clearAuthCookies(res);
+  }
   return sendSuccess(res, result, 200, { message: "Signed out" });
 });
 
 const refreshToken = asyncHandler(async (req, res) => {
-  const result = await authService.refresh(req.body, req);
-  return sendSuccess(res, result, 200, { message: "Session refreshed" });
+  const result = await authService.refresh(
+    { refreshToken: req.body?.refreshToken || getCookie(req, REFRESH_COOKIE) },
+    req
+  );
+  setAuthCookies(res, result.tokens);
+  return sendSuccess(res, { refreshed: true }, 200, { message: "Session refreshed" });
 });
 
 const forgotPassword = asyncHandler(async (req, res) => {
@@ -45,6 +75,7 @@ const updateProfile = asyncHandler(async (req, res) => {
 module.exports = {
   register,
   login,
+  adminLogin,
   logout,
   refreshToken,
   forgotPassword,

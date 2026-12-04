@@ -10,7 +10,12 @@ const create = asyncHandler(async (req, res) => {
     action: "order.created",
     entityType: "order",
     entityId: order.id,
-    metadata: { orderNumber: order.orderNumber, total: order.total, itemCount: order.items.length },
+    metadata: {
+      orderNumber: order.orderNumber,
+      total: order.total,
+      itemCount: order.items.length,
+      paymentMethod: order.payment?.provider || "cod",
+    },
     req,
   });
   return sendCreated(res, order, { message: "Order created" });
@@ -62,6 +67,24 @@ const cancel = asyncHandler(async (req, res) => {
   return sendSuccess(res, order, 200, { message: "Order update recorded" });
 });
 
+const updateItemArtwork = asyncHandler(async (req, res) => {
+  const item = await service.updateItemArtwork(
+    req.validatedParams.id,
+    req.validatedParams.itemId,
+    req.user.id,
+    req.body.uploadId
+  );
+  await logAudit({
+    actorId: req.user.id,
+    action: "order_item.artwork_updated",
+    entityType: "order_item",
+    entityId: req.validatedParams.itemId,
+    metadata: { orderId: req.validatedParams.id, uploadId: req.body.uploadId },
+    req,
+  });
+  return sendSuccess(res, item, 200, { message: "Order artwork updated" });
+});
+
 const adminList = asyncHandler(async (req, res) => {
   const result = await service.adminListOrders(req.validatedQuery);
   return sendSuccess(res, result.orders, 200, result.meta);
@@ -98,6 +121,7 @@ module.exports = {
   reorder,
   invoice,
   cancel,
+  updateItemArtwork,
   adminList,
   adminGetById,
   adminUpdateStatus,

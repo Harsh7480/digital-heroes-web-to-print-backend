@@ -42,9 +42,19 @@ const adminList = asyncHandler(async (req, res) => {
   return sendSuccess(res, result.products, 200, result.meta);
 });
 
+const adminSummary = asyncHandler(async (req, res) => {
+  const summary = await service.getAdminProductSummary();
+  return sendSuccess(res, summary);
+});
+
 const adminGetById = asyncHandler(async (req, res) => {
   const product = await service.getProductById(req.validatedParams.id, true);
   return sendSuccess(res, product);
+});
+
+const adminListOptions = asyncHandler(async (req, res) => {
+  const options = await service.listAdminProductOptions(req.validatedParams.id);
+  return sendSuccess(res, options);
 });
 
 const create = asyncHandler(async (req, res) => {
@@ -98,6 +108,65 @@ const addOptions = asyncHandler(async (req, res) => {
   return sendCreated(res, options, { message: "Product options saved" });
 });
 
+const updateOption = asyncHandler(async (req, res) => {
+  const option = await service.updateProductOption(
+    req.validatedParams.id,
+    req.validatedParams.optionId,
+    req.body
+  );
+  await logAudit({
+    actorId: req.user.id,
+    action: "product.option_updated",
+    entityType: "product_option",
+    entityId: option.id,
+    metadata: { productId: req.validatedParams.id, fields: Object.keys(req.body) },
+    req,
+  });
+  return sendSuccess(res, option, 200, { message: "Product option updated" });
+});
+
+const deleteOption = asyncHandler(async (req, res) => {
+  const option = await service.deleteProductOption(
+    req.validatedParams.id,
+    req.validatedParams.optionId
+  );
+  await logAudit({
+    actorId: req.user.id,
+    action: "product.option_deleted",
+    entityType: "product_option",
+    entityId: option.id,
+    metadata: { productId: req.validatedParams.id },
+    req,
+  });
+  return sendSuccess(res, option, 200, { message: "Product option deleted" });
+});
+
+const getPrintSpecifications = asyncHandler(async (req, res) => {
+  const specifications = await service.getPrintSpecifications(req.validatedParams.id);
+  return sendSuccess(res, specifications);
+});
+
+const setPrintSpecification = asyncHandler(async (req, res) => {
+  const specifications = await service.setPrintSpecification(
+    req.validatedParams.id,
+    req.body,
+    req.user.id
+  );
+  await logAudit({
+    actorId: req.user.id,
+    action: "product.print_specification_confirmed",
+    entityType: "product",
+    entityId: req.validatedParams.id,
+    metadata: {
+      sizeLabel: req.body.sizeLabel,
+      widthMm: req.body.widthMm,
+      heightMm: req.body.heightMm,
+    },
+    req,
+  });
+  return sendSuccess(res, specifications, 200, { message: "Print specification confirmed" });
+});
+
 module.exports = {
   list,
   categories,
@@ -105,9 +174,15 @@ module.exports = {
   getOptions,
   getBySlug,
   adminList,
+  adminSummary,
   adminGetById,
+  adminListOptions,
   create,
   update,
   archive,
   addOptions,
+  updateOption,
+  deleteOption,
+  getPrintSpecifications,
+  setPrintSpecification,
 };

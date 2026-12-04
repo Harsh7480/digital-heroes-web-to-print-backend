@@ -8,7 +8,7 @@ const registerSchema = z.object({
   email,
   password,
   company: z.string().trim().max(160).optional(),
-  phone: z.string().trim().max(40).optional(),
+  phone: z.string().trim().min(7, "Enter a valid phone number").max(40),
 });
 
 const loginSchema = z.object({
@@ -17,8 +17,8 @@ const loginSchema = z.object({
 });
 
 const refreshTokenSchema = z.object({
-  refreshToken: z.string().min(20, "Refresh token is required"),
-});
+  refreshToken: z.string().min(20, "Refresh token is invalid").optional(),
+}).default({});
 
 const forgotPasswordSchema = z.object({
   email,

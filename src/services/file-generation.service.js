@@ -171,6 +171,67 @@ async function buildProductionPdf({
   return Buffer.from(bytes);
 }
 
+async function buildDesignProductionPdf({ pngBuffer, specification, title = "Print production file" }) {
+  const widthMm = Number(specification.widthMm);
+  const heightMm = Number(specification.heightMm);
+  const bleedMm = Number(specification.bleedMm);
+  const cropMarginMm = specification.cropMarks ? 5 : 0;
+  const trimWidth = mmToPoints(widthMm);
+  const trimHeight = mmToPoints(heightMm);
+  const bleed = mmToPoints(bleedMm);
+  const cropMargin = mmToPoints(cropMarginMm);
+  const fullWidth = trimWidth + bleed * 2;
+  const fullHeight = trimHeight + bleed * 2;
+  const pageWidth = fullWidth + cropMargin * 2;
+  const pageHeight = fullHeight + cropMargin * 2;
+
+  const doc = await PDFDocument.create();
+  doc.setTitle(safeText(title));
+  doc.setProducer("Digital Heroes Production Engine");
+  doc.setCreator("digital-heroes-web-to-print-backend");
+  const page = doc.addPage([pageWidth, pageHeight]);
+  const image = await doc.embedPng(pngBuffer);
+  page.drawImage(image, {
+    x: cropMargin,
+    y: cropMargin,
+    width: fullWidth,
+    height: fullHeight,
+  });
+  page.setBleedBox(cropMargin, cropMargin, fullWidth, fullHeight);
+  page.setTrimBox(cropMargin + bleed, cropMargin + bleed, trimWidth, trimHeight);
+
+  if (specification.cropMarks) {
+    const trimLeft = cropMargin + bleed;
+    const trimBottom = cropMargin + bleed;
+    const trimRight = trimLeft + trimWidth;
+    const trimTop = trimBottom + trimHeight;
+    const markEnd = mmToPoints(3);
+    const color = rgb(0, 0, 0);
+    const thickness = 0.35;
+
+    for (const x of [trimLeft, trimRight]) {
+      page.drawLine({ start: { x, y: 0 }, end: { x, y: markEnd }, thickness, color });
+      page.drawLine({
+        start: { x, y: pageHeight - markEnd },
+        end: { x, y: pageHeight },
+        thickness,
+        color,
+      });
+    }
+    for (const y of [trimBottom, trimTop]) {
+      page.drawLine({ start: { x: 0, y }, end: { x: markEnd, y }, thickness, color });
+      page.drawLine({
+        start: { x: pageWidth - markEnd, y },
+        end: { x: pageWidth, y },
+        thickness,
+        color,
+      });
+    }
+  }
+
+  return Buffer.from(await doc.save());
+}
+
 function getEffectivePixels(widthMm, heightMm, dpi) {
   const rawWidth = mmToPixels(widthMm, dpi);
   const rawHeight = mmToPixels(heightMm, dpi);
@@ -261,6 +322,7 @@ async function buildVariableDataPdf({ widthMm, heightMm, title, fields = [] }) {
 
 module.exports = {
   buildProductionPdf,
+  buildDesignProductionPdf,
   buildProductionPng,
   buildVariableDataPdf,
   wrapText,
