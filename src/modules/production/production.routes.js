@@ -2,7 +2,7 @@ const express = require("express");
 const controller = require("./production.controller");
 const validate = require("../../middlewares/validate.middleware");
 const { authenticate } = require("../../middlewares/auth.middleware");
-const { adminOnly, internalOnly } = require("../../middlewares/role.middleware");
+const { internalOnly } = require("../../middlewares/role.middleware");
 const {
   jobIdParamsSchema,
   listJobsQuerySchema,
@@ -18,7 +18,7 @@ router.get("/jobs/:id/files", validate(jobIdParamsSchema, "params"), controller.
 router.get("/jobs/:id/history", validate(jobIdParamsSchema, "params"), controller.getJobHistory);
 router.patch(
   "/jobs/:id/status",
-  adminOnly,
+  internalOnly,
   validate(jobIdParamsSchema, "params"),
   validate(updateJobStatusSchema),
   controller.updateJobStatus

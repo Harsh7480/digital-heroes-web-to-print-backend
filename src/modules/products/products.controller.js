@@ -6,6 +6,7 @@ const service = require("./products.service");
 
 const list = asyncHandler(async (req, res) => {
   const result = await service.listProducts({ ...req.validatedQuery, includeInactive: false });
+  res.set("Cache-Control", "no-store");
   return sendSuccess(res, result.products, 200, result.meta);
 });
 
@@ -34,7 +35,17 @@ const getOptions = asyncHandler(async (req, res) => {
 
 const getBySlug = asyncHandler(async (req, res) => {
   const product = await service.getProductBySlug(req.validatedParams.slug);
+  res.set("Cache-Control", "no-store");
   return sendSuccess(res, product);
+});
+
+const productImage = asyncHandler(async (req, res) => {
+  const image = await service.getProductImage(req.validatedParams.slug);
+  res.set("Cache-Control", "public, max-age=60");
+  if (image.signedUrl) return res.redirect(image.signedUrl);
+  res.type(image.mimeType || "application/octet-stream");
+  res.set("Content-Disposition", "inline");
+  return res.sendFile(image.absolutePath);
 });
 
 const adminList = asyncHandler(async (req, res) => {
@@ -173,6 +184,7 @@ module.exports = {
   getById,
   getOptions,
   getBySlug,
+  productImage,
   adminList,
   adminSummary,
   adminGetById,

@@ -1,10 +1,13 @@
 const { query } = require("../../config/database");
 const env = require("../../config/env");
 const ApiError = require("../../utils/ApiError");
+const { hashPassword } = require("../../utils/password");
 const { camelizeRow, camelizeRows } = require("../../utils/serializers");
 const { getPagination, buildMeta } = require("../../utils/pagination");
 
 const PAID_STATUSES = ["paid", "in_production", "shipped", "delivered"];
+const STAFF_COLUMNS =
+  "id, email, name, company, phone, role, status, avatar_color, email_verified, last_login_at, created_at, updated_at";
 
 async function getDashboard() {
   const [
@@ -302,10 +305,116 @@ async function updateCustomerStatus(customerId, payload) {
   return camelizeRow(result.rows[0]);
 }
 
+async function listStaff(params = {}) {
+  const { page, limit, offset } = getPagination(params);
+  const conditions = ["u.role = 'staff'"];
+  const values = [];
+
+  if (params.status) {
+    values.push(params.status);
+    conditions.push(`u.status = $${values.length}`);
+  }
+
+  if (params.search) {
+    values.push(`%${params.search}%`);
+    conditions.push(
+      `(u.name ILIKE $${values.length} OR u.email ILIKE $${values.length} OR u.phone ILIKE $${values.length} OR u.company ILIKE $${values.length})`
+    );
+  }
+
+  const where = `WHERE ${conditions.join(" AND ")}`;
+  const countResult = await query(
+    `SELECT COUNT(*)::int AS total FROM users u ${where}`,
+    values
+  );
+  const result = await query(
+    `SELECT u.${STAFF_COLUMNS.replace(/, /g, ", u.")}
+     FROM users u
+     ${where}
+     ORDER BY u.created_at DESC
+     LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+    [...values, limit, offset]
+  );
+
+  return {
+    staff: camelizeRows(result.rows),
+    meta: buildMeta({ page, limit, total: countResult.rows[0].total }),
+  };
+}
+
+async function createStaff(payload) {
+  const passwordHash = await hashPassword(payload.password);
+  const result = await query(
+    `INSERT INTO users (email, password_hash, name, company, phone, role, status)
+     VALUES ($1, $2, $3, $4, $5, 'staff', $6)
+     ON CONFLICT (email) DO NOTHING
+     RETURNING ${STAFF_COLUMNS}`,
+    [
+      payload.email,
+      passwordHash,
+      payload.name,
+      payload.company || null,
+      payload.phone || null,
+      payload.status || "active",
+    ]
+  );
+
+  if (!result.rows[0]) {
+    throw ApiError.conflict("An account with this email already exists");
+  }
+
+  return camelizeRow(result.rows[0]);
+}
+
+async function updateStaff(staffId, payload) {
+  const fields = [];
+  const values = [];
+  const allowed = ["name", "email", "company", "phone", "status", "role"];
+
+  for (const key of allowed) {
+    if (payload[key] !== undefined) {
+      fields.push(`${key} = $${values.length + 1}`);
+      values.push(payload[key]);
+    }
+  }
+
+  values.push(staffId);
+  let result;
+  try {
+    result = await query(
+      `UPDATE users
+       SET ${fields.join(", ")}, updated_at = NOW()
+       WHERE id = $${values.length} AND role = 'staff'
+       ${payload.role === "admin" ? "AND status = 'active'" : ""}
+       RETURNING ${STAFF_COLUMNS}`,
+      values
+    );
+  } catch (error) {
+    if (error?.code === "23505") {
+      throw ApiError.conflict("That email is already in use");
+    }
+    throw error;
+  }
+
+  if (!result.rows[0]) throw ApiError.notFound("Staff account not found");
+
+  if (payload.status && payload.status !== "active") {
+    await query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+      [staffId]
+    );
+  }
+
+  return camelizeRow(result.rows[0]);
+}
+
 module.exports = {
   getDashboard,
   listCustomers,
   getCustomer,
   updateCustomerStatus,
+  listStaff,
+  createStaff,
+  updateStaff,
   PAID_STATUSES,
 };

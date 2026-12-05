@@ -1,0 +1,173 @@
+{
+  "planHash": "c7b9802fc3724e88870ae2b9bc585cef44210051a0017c17eaed1a8b4247bbc0",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-04T19:05:27.1782805Z",
+  "retryCount": 1,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "backend-syntax",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E digital-heroes-web-to-print-backend@1.0.0 check\r\n\u003E node scripts/check-syntax.js\r\n\r\nSyntax check passed for 110 file(s).\r\n",
+        "durationMs": 652
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E digital-heroes-web-to-print-backend@1.0.0 test\r\n\u003E node scripts/auth-login-test.js \u0026\u0026 node scripts/smoke-test.js \u0026\u0026 node scripts/production-files-test.js \u0026\u0026 node scripts/variable-data-test.js \u0026\u0026 node scripts/catalog-admin-test.js \u0026\u0026 node scripts/customer-admin-test.js \u0026\u0026 node scripts/admin-orders-test.js \u0026\u0026 node scripts/product-image-test.js \u0026\u0026 node scripts/admin-archive-test.js \u0026\u0026 node scripts/design-product-availability-test.js\r\n\r\nAuth login test passed: response includes the persisted last-login timestamp.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\n\u001B[0mGET /health \u001B[32m200\u001B[0m 7.930 ms - 166\u001B[0m\r\n\u001B[0mGET /api/v1/health \u001B[32m200\u001B[0m 1.457 ms - 145\u001B[0m\r\n\u001B[0mGET /api/v1/does-not-exist \u001B[33m404\u001B[0m 0.996 ms - 73\u001B[0m\r\n\u001B[0mGET /api/v1/orders \u001B[33m401\u001B[0m 1.112 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/orders/00000000-0000-4000-8000-000000000001/status \u001B[33m401\u001B[0m 0.692 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/uploads/00000000-0000-4000-8000-000000000001/review-history \u001B[33m401\u001B[0m 0.579 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/admin/dashboard \u001B[33m401\u001B[0m 0.946 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/admin/categories \u001B[33m401\u001B[0m 0.441 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/admin/reports/overview \u001B[33m401\u001B[0m 0.590 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/proofs/admin \u001B[33m401\u001B[0m 0.563 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/admin/production/jobs \u001B[33m401\u001B[0m 0.650 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/variable-data \u001B[33m401\u001B[0m 0.435 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/production-files/order/00000000-0000-4000-8000-000000000001 \u001B[33m401\u001B[0m 0.866 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/production-files/00000000-0000-4000-8000-000000000001/download \u001B[33m401\u001B[0m 0.512 ms - 53\u001B[0m\r\nSmoke test passed: health, routing, 404 and auth guard all behave correctly.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nProduction file tests passed: owner access, cross-customer denial, and flagged-file restrictions.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nVariable-data tests passed: UTF-8 CSV parsing, structural/value validation, mappings, and production-generation gate.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nCatalogue admin tests passed: validation, category conflicts/deletion safety, scoped option updates, and product summaries.\r\nCustomer admin tests passed: supported statuses, phone search, safe customer fields, and list aggregates.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\n\u001B[0mGET /api/v1/admin/orders \u001B[33m401\u001B[0m 5.930 ms - 53\u001B[0m\r\n\u001B[0mGET /api/v1/admin/orders?status=paid\u0026stage=proof\u0026paymentStatus=pending\u0026search=customer \u001B[33m403\u001B[0m 3.993 ms - 80\u001B[0m\r\n\u001B[0mGET /api/v1/admin/orders?status=paid\u0026stage=proof\u0026paymentStatus=pending\u0026search=customer \u001B[32m200\u001B[0m 2.428 ms - 544\u001B[0m\r\nAdmin order tests passed: filters, pagination, authenticated reads, anonymous 401, and customer 403.\r\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\n\u001B[0mGET /api/v1/products?search=Current \u001B[32m200\u001B[0m 4.312 ms - 594\u001B[0m\r\n\u001B[0mGET /api/v1/products/slug/published-product/image \u001B[36m302\u001B[0m 1.751 ms - 69\u001B[0m\r\n\u001B[0mGET /api/v1/\n\u2026[truncated]",
+        "durationMs": 6865,
+        "testResults": {
+          "testFramework": "unknown",
+          "runnerDetectedFrom": "none",
+          "testsTotal": 0,
+          "testsPassed": 0,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": true
+        }
+      },
+      {
+        "name": "root-health-200",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n{\u0022success\u0022:true,\u0022data\u0022:{\u0022status\u0022:\u0022ok\u0022,\u0022service\u0022:\u0022digital-heroes-web-to-print-backend\u0022,\u0022environment\u0022:\u0022development\u0022,\u0022uptime\u0022:0.991064,\u0022timestamp\u0022:\u00222026-12-04T19:05:19.047Z\u0022}}\n--- server output ---\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nDigital Heroes API listening on http://localhost:5000/api/v1\r\nEnvironment: development\r\n(node:11720) Warning: SECURITY WARNING: The SSL modes \u0027prefer\u0027, \u0027require\u0027, and \u0027verify-ca\u0027 are treated as aliases for \u0027verify-full\u0027.\r\nIn the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.\r\n\r\nTo prepare for this change:\r\n- If you want the current behavior, explicitly use \u0027sslmode=verify-full\u0027\r\n- If you want libpq compatibility now, use \u0027uselibpqcompat=true\u0026sslmode=require\u0027\r\n\r\nSee https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.\r\n(Use \u0060node.EXE --trace-warnings ...\u0060 to show where the warning was created)\r\n",
+        "durationMs": 1044
+      },
+      {
+        "name": "api-health-200",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n{\u0022success\u0022:true,\u0022data\u0022:{\u0022status\u0022:\u0022ok\u0022,\u0022service\u0022:\u0022digital-heroes-web-to-print-backend\u0022,\u0022uptime\u0022:0.9902583,\u0022timestamp\u0022:\u00222026-12-04T19:05:20.108Z\u0022}}\n--- server output ---\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nDigital Heroes API listening on http://localhost:5000/api/v1\r\nEnvironment: development\r\n(node:13596) Warning: SECURITY WARNING: The SSL modes \u0027prefer\u0027, \u0027require\u0027, and \u0027verify-ca\u0027 are treated as aliases for \u0027verify-full\u0027.\r\nIn the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.\r\n\r\nTo prepare for this change:\r\n- If you want the current behavior, explicitly use \u0027sslmode=verify-full\u0027\r\n- If you want libpq compatibility now, use \u0027uselibpqcompat=true\u0026sslmode=require\u0027\r\n\r\nSee https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.\r\n(Use \u0060node.EXE --trace-warnings ...\u0060 to show where the warning was created)\r\n",
+        "durationMs": 1038
+      },
+      {
+        "name": "public-products-200",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n{\u0022success\u0022:true,\u0022data\u0022:[{\u0022id\u0022:\u0022b4d85775-feea-4a7c-be59-c940e6bdf27c\u0022,\u0022slug\u0022:\u0022cycling-race-numbers\u0022,\u0022name\u0022:\u0022Cycling Race Numbers\u0022,\u0022categoryId\u0022:\u002201e264d5-f8d6-4af1-89b0-8311e4e7dee5\u0022,\u0022tagline\u0022:\u0022Durable race numbers for cycling events.\u0022,\u0022description\u0022:\u0022Choose a number size, material and mounting-hole configuration.\u0022,\u0022basePrice\u0022:\u002235.0000\u0022,\u0022unit\u0022:\u0022piece\u0022,\u0022minQty\u0022:1,\u0022rating\u0022:\u00220.00\u0022,\u0022reviews\u0022:0,\u0022badge\u0022:null,\u0022icon\u0022:\u0022flag\u0022,\u0022tags\u0022:[\u0022cycling\u0022,\u0022race\u0022,\u0022event\u0022],\u0022features\u0022:[\u0022Weather-resistant options\u0022,\u0022Number personalization\u0022,\u0022Mounting-hole choices\u0022],\u0022featured\u0022:false,\u0022trending\u0022:false,\u0022active\u0022:true,\u0022archivedAt\u0022:null,\u0022metadata\u0022:{\u0022proof_required\u0022:true,\u0022configuration_fields\u0022:[\u0022size\u0022,\u0022material\u0022,\u0022mounting\u0022]},\u0022createdAt\u0022:\u00222026-12-04T09:12:37.822Z\u0022,\u0022updatedAt\u0022:\u00222026-12-04T09:12:37.822Z\u0022,\u0022categorySlug\u0022:\u0022race-event-numbers\u0022,\u0022categoryActive\u0022:true,\u0022from\u0022:\u0022#0ea5e9\u0022,\u0022to\u0022:\u0022#4f46e5\u0022,\u0022imageUploadId\u0022:null,\u0022image\u0022:null,\u0022category\u0022:\u0022Race \u0026 Event Numbers\u0022}],\u0022meta\u0022:{\u0022page\u0022:1,\u0022limit\u0022:1,\u0022total\u0022:9,\u0022totalPages\u0022:9,\u0022hasNextPage\u0022:true,\u0022hasPreviousPage\u0022:false}}\n--- server output ---\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nDigital Heroes API listening on http://localhost:5000/api/v1\r\nEnvironment: development\r\n(node:10664) Warning: SECURITY WARNING: The SSL modes \u0027prefer\u0027, \u0027require\u0027, and \u0027verify-ca\u0027 are treated as aliases for \u0027verify-full\u0027.\r\nIn the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.\r\n\r\nTo prepare for this change:\r\n- If you want the current behavior, explicitly use \u0027sslmode=verify-full\u0027\r\n- If you want libpq compatibility now, use \u0027uselibpqcompat=true\u0026sslmode=require\u0027\r\n\r\nSee https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.\r\n(Use \u0060node.EXE --trace-warnings ...\u0060 to show where the warning was created)\r\nDatabase connection verified\r\n\u001B[0mGET /api/v1/products?page=1\u0026limit=1 \u001B[0m-\u001B[0m - ms - -\u001B[0m\r\n",
+        "durationMs": 5969
+      },
+      {
+        "name": "anonymous-admin-401",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 401\n{\u0022success\u0022:false,\u0022message\u0022:\u0022Authentication required\u0022}\n--- server output ---\n\u26A0\uFE0F  Node.js 20 and below are deprecated and will no longer be supported in future versions of @supabase/supabase-js. Please upgrade to Node.js 22 or later. For more information, visit: https://github.com/orgs/supabase/discussions/45715\r\nDigital Heroes API listening on http://localhost:5000/api/v1\r\nEnvironment: development\r\n(node:14628) Warning: SECURITY WARNING: The SSL modes \u0027prefer\u0027, \u0027require\u0027, and \u0027verify-ca\u0027 are treated as aliases for \u0027verify-full\u0027.\r\nIn the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.\r\n\r\nTo prepare for this change:\r\n- If you want the current behavior, explicitly use \u0027sslmode=verify-full\u0027\r\n- If you want libpq compatibility now, use \u0027uselibpqcompat=true\u0026sslmode=require\u0027\r\n\r\nSee https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.\r\n(Use \u0060node.EXE --trace-warnings ...\u0060 to show where the warning was created)\r\n",
+        "durationMs": 1035
+      }
+    ],
+    "executions": [
+      {
+        "source": "backend-syntax",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "check"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\npm.CMD",
+        "args": [
+          "test"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "root-health-200",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\node.EXE",
+        "args": [
+          "src/server.js"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {
+          "PORT": "5001"
+        },
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "api-health-200",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\node.EXE",
+        "args": [
+          "src/server.js"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {
+          "PORT": "5001"
+        },
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "public-products-200",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\node.EXE",
+        "args": [
+          "src/server.js"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {
+          "PORT": "5001"
+        },
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "anonymous-admin-401",
+        "resolvedExecutable": "C:\\nvm4w\\nodejs\\node.EXE",
+        "args": [
+          "src/server.js"
+        ],
+        "cwd": "C:\\Users\\jaisw\\OneDrive\\Desktop\\Task\\digital-heroes-web-to-print-backend",
+        "env": {
+          "PORT": "5001"
+        },
+        "prependPath": [],
+        "platform": "win32"
+      }
+    ]
+  }
+}

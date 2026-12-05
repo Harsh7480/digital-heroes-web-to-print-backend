@@ -37,16 +37,21 @@ const getPreview = asyncHandler(async (req, res) => {
 });
 
 const generate = asyncHandler(async (req, res) => {
-  const job = await service.generateJob(req.validatedParams.id, req.user.id, req.user.role, req.body);
+  const result = await service.generateJob(req.validatedParams.id, req.user.id, req.user.role);
   await logAudit({
     actorId: req.user.id,
-    action: "variable_data.generate_started",
+    action: "variable_data.generate_finished",
     entityType: "variable_data_job",
-    entityId: job.id,
-    metadata: { totalRows: job.totalRows },
+    entityId: result.job.id,
+    metadata: {
+      totalRows: result.job.totalRows,
+      completedRows: result.completedRows,
+      failedRows: result.failedRows,
+      generatedFiles: result.generatedFiles,
+    },
     req,
   });
-  return sendSuccess(res, job, 202, { message: "Variable data generation started" });
+  return sendSuccess(res, result, 200, { message: "Variable data generation finished" });
 });
 
 const getStatus = asyncHandler(async (req, res) => {

@@ -8,6 +8,8 @@ const adminProductsRoutes = require("../modules/products/admin.products.routes")
 const pricingRoutes = require("../modules/pricing/pricing.routes");
 const adminPricingRoutes = require("../modules/pricing/admin.pricing.routes");
 const designsRoutes = require("../modules/designs/designs.routes");
+const templatesRoutes = require("../modules/templates/templates.routes");
+const adminTemplatesRoutes = require("../modules/templates/admin.templates.routes");
 const uploadsRoutes = require("../modules/uploads/uploads.routes");
 const adminArtworkRoutes = require("../modules/uploads/admin-artwork.routes");
 const proofsRoutes = require("../modules/proofs/proofs.routes");
@@ -41,6 +43,7 @@ router.use("/admin/categories", adminCategoriesRoutes);
 router.use("/products", productsRoutes);
 router.use("/pricing", pricingRoutes);
 router.use("/designs", designsRoutes);
+router.use("/templates", templatesRoutes);
 router.use("/uploads", uploadsRoutes);
 router.use("/admin/artwork", adminArtworkRoutes);
 router.use("/proofs", proofsRoutes);
@@ -51,6 +54,7 @@ router.use("/variable-data", variableDataRoutes);
 router.use("/customer", customersRoutes);
 
 router.use("/admin/products", adminProductsRoutes);
+router.use("/admin/templates", adminTemplatesRoutes);
 router.use("/admin/pricing", adminPricingRoutes);
 router.use("/admin/orders", adminOrdersRoutes);
 router.use("/admin/production", productionRoutes);

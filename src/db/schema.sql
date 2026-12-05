@@ -159,6 +159,33 @@ CREATE INDEX IF NOT EXISTS idx_designs_user_id ON designs(user_id);
 CREATE INDEX IF NOT EXISTS idx_designs_product_id ON designs(product_id);
 CREATE INDEX IF NOT EXISTS idx_designs_updated_at ON designs(updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS design_templates (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  product_id UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published')),
+  canvas_json JSONB NOT NULL,
+  canvas_width NUMERIC(12, 4),
+  canvas_height NUMERIC(12, 4),
+  printable_area JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (canvas_width IS NULL OR canvas_width > 0),
+  CHECK (canvas_height IS NULL OR canvas_height > 0)
+);
+
+ALTER TABLE designs
+  ADD COLUMN IF NOT EXISTS template_id UUID
+  REFERENCES design_templates(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_design_templates_product_status
+  ON design_templates(product_id, status);
+CREATE INDEX IF NOT EXISTS idx_design_templates_updated_at
+  ON design_templates(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_designs_template_id
+  ON designs(template_id);
+
 CREATE TABLE IF NOT EXISTS uploads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -186,6 +213,7 @@ CREATE TABLE IF NOT EXISTS orders (
   order_number TEXT NOT NULL UNIQUE,
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
   status TEXT NOT NULL DEFAULT 'pending_payment' CHECK (status IN ('pending_payment', 'paid', 'in_production', 'shipped', 'delivered', 'cancellation_requested', 'cancelled', 'refunded')),
+  delivery_status TEXT NOT NULL DEFAULT 'order_placed' CHECK (delivery_status IN ('order_placed', 'processing', 'shipped_in_transit', 'out_for_delivery', 'delivered', 'delivery_failed', 'returned')),
   production_stage TEXT NOT NULL DEFAULT 'quote' CHECK (production_stage IN (
     'quote', 'order', 'artwork', 'proof', 'production',
     'awaiting_review', 'awaiting_proof_approval', 'ready_for_production',
@@ -246,6 +274,18 @@ CREATE TABLE IF NOT EXISTS order_status_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_order_status_history_order_id ON order_status_history(order_id);
+
+CREATE TABLE IF NOT EXISTS order_delivery_status_history (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  delivery_status TEXT NOT NULL CHECK (delivery_status IN ('order_placed', 'processing', 'shipped_in_transit', 'out_for_delivery', 'delivered', 'delivery_failed', 'returned')),
+  note TEXT,
+  changed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_delivery_status_history_order_id
+  ON order_delivery_status_history(order_id);
 
 CREATE TABLE IF NOT EXISTS payments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -442,7 +482,7 @@ DECLARE
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
     'users', 'categories', 'products', 'product_options', 'pricing_rules',
-    'designs', 'orders', 'payments', 'invoices', 'proofs', 'production_jobs',
+    'designs', 'design_templates', 'orders', 'payments', 'invoices', 'proofs', 'production_jobs',
     'production_files', 'variable_data_jobs'
   ]
   LOOP

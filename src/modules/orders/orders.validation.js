@@ -63,6 +63,7 @@ const listOrdersQuerySchema = z.object({
 
 const adminListOrdersQuerySchema = listOrdersQuerySchema.extend({
   stage: z.enum(["quote", "order", "artwork", "proof", "production", "completed"]).optional(),
+  paymentStatus: z.enum(["pending", "paid", "failed", "refunded", "cancelled"]).optional(),
   customer: z.string().trim().max(160).optional(),
   dateFrom: z.string().datetime().optional(),
   dateTo: z.string().datetime().optional(),
@@ -86,6 +87,19 @@ const updateOrderStatusSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
+const updateDeliveryStatusSchema = z.object({
+  status: z.enum([
+    "order_placed",
+    "processing",
+    "shipped_in_transit",
+    "out_for_delivery",
+    "delivered",
+    "delivery_failed",
+    "returned",
+  ]),
+  note: z.string().trim().max(1000).optional(),
+});
+
 module.exports = {
   createOrderSchema,
   orderIdParamsSchema,
@@ -95,5 +109,6 @@ module.exports = {
   adminListOrdersQuerySchema,
   cancelOrderSchema,
   updateOrderStatusSchema,
+  updateDeliveryStatusSchema,
   orderItemSchema,
 };

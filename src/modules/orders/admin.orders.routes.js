@@ -7,6 +7,7 @@ const {
   orderIdParamsSchema,
   adminListOrdersQuerySchema,
   updateOrderStatusSchema,
+  updateDeliveryStatusSchema,
 } = require("./orders.validation");
 
 const router = express.Router();
@@ -21,6 +22,12 @@ router.patch(
   validate(orderIdParamsSchema, "params"),
   validate(updateOrderStatusSchema),
   controller.adminUpdateStatus
+);
+router.patch(
+  "/:id/delivery-status",
+  validate(orderIdParamsSchema, "params"),
+  validate(updateDeliveryStatusSchema),
+  controller.adminUpdateDeliveryStatus
 );
 
 module.exports = router;

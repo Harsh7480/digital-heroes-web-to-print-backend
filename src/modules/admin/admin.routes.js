@@ -7,6 +7,10 @@ const {
   customerIdParamsSchema,
   listCustomersQuerySchema,
   updateCustomerStatusSchema,
+  listStaffQuerySchema,
+  staffIdParamsSchema,
+  createStaffSchema,
+  updateStaffSchema,
 } = require("./admin.validation");
 
 const router = express.Router();
@@ -21,6 +25,14 @@ router.patch(
   validate(customerIdParamsSchema, "params"),
   validate(updateCustomerStatusSchema),
   controller.updateCustomerStatus
+);
+router.get("/staff", validate(listStaffQuerySchema, "query"), controller.staff);
+router.post("/staff", validate(createStaffSchema), controller.createStaff);
+router.patch(
+  "/staff/:id",
+  validate(staffIdParamsSchema, "params"),
+  validate(updateStaffSchema),
+  controller.updateStaff
 );
 
 module.exports = router;

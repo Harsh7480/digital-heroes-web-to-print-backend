@@ -1,0 +1,77 @@
+{
+  "generatedOnPlatform": "win32",
+  "projectType": "server",
+  "setup": [],
+  "assertions": [
+    {
+      "name": "backend-syntax",
+      "kind": "process",
+      "command": "npm",
+      "args": ["run", "check"],
+      "verificationMethod": "exit-code",
+      "expected": "0",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "tests-pass",
+      "kind": "process",
+      "command": "npm",
+      "args": ["test"],
+      "verificationMethod": "test-results",
+      "expected": "0",
+      "timeoutSeconds": 300
+    },
+    {
+      "name": "root-health-200",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["src/server.js"],
+      "env": {
+        "PORT": "5001"
+      },
+      "url": "http://localhost:5001/health",
+      "verificationMethod": "http-status",
+      "expected": "200",
+      "timeoutSeconds": 60
+    },
+    {
+      "name": "api-health-200",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["src/server.js"],
+      "env": {
+        "PORT": "5001"
+      },
+      "url": "http://localhost:5001/api/v1/health",
+      "verificationMethod": "http-status",
+      "expected": "200",
+      "timeoutSeconds": 60
+    },
+    {
+      "name": "public-products-200",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["src/server.js"],
+      "env": {
+        "PORT": "5001"
+      },
+      "url": "http://localhost:5001/api/v1/products?page=1&limit=1",
+      "verificationMethod": "http-status",
+      "expected": "200",
+      "timeoutSeconds": 120
+    },
+    {
+      "name": "anonymous-admin-401",
+      "kind": "http-probe",
+      "startCommand": "node",
+      "startArgs": ["src/server.js"],
+      "env": {
+        "PORT": "5001"
+      },
+      "url": "http://localhost:5001/api/v1/admin/dashboard",
+      "verificationMethod": "http-status",
+      "expected": "401",
+      "timeoutSeconds": 60
+    }
+  ]
+}

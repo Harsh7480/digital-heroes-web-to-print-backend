@@ -13,6 +13,7 @@ function parseCsv(buffer) {
       relax_column_count: true,
       bom: true,
       trim: true,
+      info: true,
     });
   } catch (error) {
     if (error instanceof TypeError || error instanceof RangeError) {
@@ -23,7 +24,8 @@ function parseCsv(buffer) {
 
   if (!records.length) throw ApiError.badRequest("CSV file is empty");
 
-  const rawHeaders = records.shift();
+  const rawHeaders = records.shift()?.record;
+  if (!rawHeaders) throw ApiError.badRequest("CSV file is empty");
   const headers = rawHeaders.map((header, index) => {
     const value = String(header || "").trim();
     return value || `column_${index + 1}`;
@@ -36,15 +38,17 @@ function parseCsv(buffer) {
   }
 
   const rows = [];
+  const rowNumbers = [];
   const errors = [];
   for (let index = 0; index < records.length; index += 1) {
-    const record = records[index];
+    const { record, info } = records[index];
+    const rowNumber = info.lines;
     if (record.length !== headers.length) {
       errors.push({
-        rowNumber: index + 2,
+        rowNumber,
         column: null,
         stage: "csv_parse",
-        message: `Row ${index + 2} has ${record.length} values; expected ${headers.length}.`,
+        message: `Row ${rowNumber} has ${record.length} values; expected ${headers.length}.`,
       });
     }
     const row = {};
@@ -52,17 +56,20 @@ function parseCsv(buffer) {
       row[header] = String(record[columnIndex] ?? "").trim();
     });
     const hasValue = Object.values(row).some((value) => value !== "");
-    if (hasValue) rows.push(row);
+    if (hasValue) {
+      rows.push(row);
+      rowNumbers.push(rowNumber);
+    }
   }
 
   if (rows.length > env.maxCsvRows) {
     throw ApiError.badRequest(`CSV contains ${rows.length} rows. The maximum is ${env.maxCsvRows}.`);
   }
 
-  return { columns: headers, rows, errors };
+  return { columns: headers, rows, rowNumbers, errors };
 }
 
-function validateRows(rows, requiredColumns = [], uniqueColumns = []) {
+function validateRows(rows, requiredColumns = [], uniqueColumns = [], rowNumbers = []) {
   const errors = [];
 
   if (!rows.length) {
@@ -79,7 +86,7 @@ function validateRows(rows, requiredColumns = [], uniqueColumns = []) {
   const uniqueSeen = Object.fromEntries(uniqueColumns.map((column) => [column, new Map()]));
 
   rows.forEach((row, index) => {
-    const rowNumber = index + 2;
+    const rowNumber = rowNumbers[index] ?? index + 2;
 
     for (const column of requiredColumns) {
       if (!availableColumns.has(column)) continue;

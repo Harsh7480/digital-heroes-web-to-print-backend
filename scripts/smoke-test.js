@@ -2,6 +2,7 @@ process.env.NODE_ENV = process.env.NODE_ENV || "test";
 
 const http = require("http");
 const assert = require("assert");
+const { createCanvas } = require("@napi-rs/canvas");
 const { PDFDocument } = require("pdf-lib");
 const { PNG } = require("pngjs");
 
@@ -16,7 +17,10 @@ const { mmToPoints, mmToPixels } = require("../src/utils/measure");
 const { createOrderSchema } = require("../src/modules/orders/orders.validation");
 const paymentsService = require("../src/modules/payments/payments.service");
 const pricingService = require("../src/modules/pricing/pricing.service");
-const { addOptionsSchema } = require("../src/modules/products/products.validation");
+const {
+  addOptionsSchema,
+  printSpecificationSchema,
+} = require("../src/modules/products/products.validation");
 const { calculateGST } = require("../src/services/tax.service");
 const { registerSchema, refreshTokenSchema } = require("../src/modules/auth/auth.validation");
 const { adminOnly } = require("../src/middlewares/role.middleware");
@@ -96,6 +100,38 @@ assert.throws(
     }),
   /equal width and height/,
   "Circular print specifications should require equal physical dimensions"
+);
+assert.throws(
+  () =>
+    validatePrintSpecification({
+      widthMm: 100,
+      heightMm: 50,
+      bleedMm: 3,
+      safeMarginMm: 25,
+      dpi: 300,
+      minImageDpi: 300,
+      trimShape: "rectangle",
+      cropMarks: false,
+      adminConfirmed: true,
+    }),
+  /leaves no printable area/,
+  "Safe margins must leave a printable area"
+);
+assert.throws(
+  () =>
+    printSpecificationSchema.parse({
+      sizeLabel: "test fixture",
+      widthMm: 100,
+      heightMm: 50,
+      bleedMm: 3,
+      safeMarginMm: 25,
+      dpi: 300,
+      minImageDpi: 300,
+      trimShape: "rectangle",
+      cropMarks: false,
+    }),
+  /Safe margin must leave a printable area/,
+  "The admin API schema must reject impossible safe margins"
 );
 assert.strictEqual(
   validateUploadFile({
@@ -289,6 +325,79 @@ async function main() {
   assert.notStrictEqual(pHYs, -1, "PNG must include physical resolution metadata");
   assert.strictEqual(png.buffer.readUInt32BE(pHYs + 4), Math.round(300 / 0.0254));
 
+  const safeMarginPng = await buildDesignProductionPng({
+    canvasJson: {
+      ...canvasJson,
+      objects: [{ ...canvasJson.objects[0], left: 0 }],
+    },
+    printableArea,
+    specification,
+    assets: new Map(),
+  });
+  assert.ok(
+    safeMarginPng.warnings.some((warning) => warning.includes("safe margin")),
+    "Text outside the admin-confirmed safe margin must be flagged"
+  );
+  const edgeShapePng = await buildDesignProductionPng({
+    canvasJson: {
+      objects: [{ type: "rect", left: 0, top: 20, width: 10, height: 10 }],
+    },
+    printableArea,
+    specification,
+    assets: new Map(),
+  });
+  assert.ok(
+    edgeShapePng.warnings.some((warning) => warning.includes("safe margin")),
+    "Non-text artwork outside the admin-confirmed safe margin must also be flagged"
+  );
+
+  const lowResolutionImage = createCanvas(2, 2).toBuffer("image/png");
+  const imageId = "00000000-0000-4000-8000-000000000001";
+  const lowResolutionPng = await buildDesignProductionPng({
+    canvasJson: {
+      objects: [{
+        type: "image",
+        left: 20,
+        top: 20,
+        width: 20,
+        height: 20,
+        assetUploadId: imageId,
+      }],
+    },
+    printableArea,
+    specification,
+    assets: new Map([[imageId, { buffer: lowResolutionImage, mimeType: "image/png" }]]),
+  });
+  assert.ok(
+    lowResolutionPng.imageResolutions[0].effectiveDpi < specification.minImageDpi,
+    "Low-resolution source artwork must fail the configured minimum DPI"
+  );
+  assert.ok(
+    lowResolutionPng.warnings.some((warning) => warning.includes("DPI is required")),
+    "Low-resolution artwork must be flagged in the renderer warnings"
+  );
+
+  const resolutionSufficientImage = createCanvas(240, 240).toBuffer("image/png");
+  const resolutionSufficientPng = await buildDesignProductionPng({
+    canvasJson: {
+      objects: [{
+        type: "image",
+        left: 20,
+        top: 20,
+        width: 20,
+        height: 20,
+        assetUploadId: imageId,
+      }],
+    },
+    printableArea,
+    specification,
+    assets: new Map([[imageId, { buffer: resolutionSufficientImage, mimeType: "image/png" }]]),
+  });
+  assert.ok(
+    resolutionSufficientPng.imageResolutions[0].effectiveDpi >= specification.minImageDpi,
+    "Sufficient source resolution must pass the configured minimum DPI"
+  );
+
   const pdfBuffer = await buildDesignProductionPdf({
     pngBuffer: png.buffer,
     specification: png.specification,
@@ -297,9 +406,21 @@ async function main() {
   const pdf = await PDFDocument.load(pdfBuffer);
   const pdfPage = pdf.getPages()[0];
   const trimBox = pdfPage.getTrimBox();
-  assert.ok(Math.abs(trimBox.width - mmToPoints(100)) < 0.1, "PDF trim box must use the confirmed physical width");
-  assert.ok(Math.abs(trimBox.height - mmToPoints(50)) < 0.1);
-  assert.ok(pdfPage.getMediaBox().width > trimBox.width, "PDF should include crop-mark margin");
+  const bleedBox = pdfPage.getBleedBox();
+  const artBox = pdfPage.getArtBox();
+  const mediaBox = pdfPage.getMediaBox();
+  assert.ok(Math.abs(trimBox.width - mmToPoints(specification.widthMm)) < 0.1, "PDF trim box must use the confirmed physical width");
+  assert.ok(Math.abs(trimBox.height - mmToPoints(specification.heightMm)) < 0.1);
+  assert.ok(Math.abs(bleedBox.width - mmToPoints(specification.widthMm + specification.bleedMm * 2)) < 0.1);
+  assert.ok(Math.abs(bleedBox.height - mmToPoints(specification.heightMm + specification.bleedMm * 2)) < 0.1);
+  assert.ok(Math.abs(artBox.width - trimBox.width) < 0.1);
+  assert.ok(Math.abs(artBox.height - trimBox.height) < 0.1);
+  assert.ok(
+    Math.abs(mediaBox.width - mmToPoints(specification.widthMm + specification.bleedMm * 2 + 10)) < 0.1,
+    "PDF media box must include configured bleed and the crop-mark margin"
+  );
+  assert.match(pdf.getSubject(), /Trim 100 x 50 mm; bleed 3 mm; resolution 300 DPI/);
+  assert.match(pdf.getKeywords(), /minimum-image-dpi:300/);
 
   await assert.rejects(
     () =>
@@ -343,6 +464,28 @@ async function main() {
         assets: new Map(),
       }),
     /require admin confirmation/
+  );
+  await assert.rejects(
+    () =>
+      buildDesignProductionPng({
+        canvasJson,
+        printableArea: { ...printableArea, bleedMm: 2 },
+        specification,
+        assets: new Map(),
+      }),
+    /bleed does not match/,
+    "Saved artwork bleed must match the admin-confirmed specification"
+  );
+  await assert.rejects(
+    () =>
+      buildDesignProductionPng({
+        canvasJson,
+        printableArea: { ...printableArea, widthMm: 90 },
+        specification,
+        assets: new Map(),
+      }),
+    /different aspect ratio/,
+    "Artwork dimensions with an incompatible aspect ratio must be rejected"
   );
 
   const server = http.createServer(app);

@@ -98,6 +98,7 @@ const createProductSchema = z
     from: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     to: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     icon: z.string().trim().max(80).optional(),
+    imageUploadId: z.string().uuid().nullable().optional(),
     tags: stringArray,
     features: stringArray,
     featured: z.coerce.boolean().optional(),
@@ -129,6 +130,7 @@ const updateProductSchema = z
     from: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     to: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     icon: z.string().trim().max(80).nullable().optional(),
+    imageUploadId: z.string().uuid().nullable().optional(),
     tags: stringArray,
     features: stringArray,
     featured: z.coerce.boolean().optional(),
@@ -173,8 +175,8 @@ const updateProductOptionSchema = z
 
 const printSpecificationSchema = z.object({
   sizeLabel: z.string().trim().min(1).max(120),
-  widthMm: z.coerce.number().positive().max(2000),
-  heightMm: z.coerce.number().positive().max(2000),
+  widthMm: z.coerce.number().min(1).max(2000),
+  heightMm: z.coerce.number().min(1).max(2000),
   bleedMm: z.coerce.number().min(0).max(50),
   safeMarginMm: z.coerce.number().min(0).max(500),
   dpi: z.coerce.number().int().min(72).max(600),
@@ -184,6 +186,9 @@ const printSpecificationSchema = z.object({
 }).refine(
   (value) => value.trimShape !== "circle" || Math.abs(value.widthMm - value.heightMm) <= 0.1,
   { message: "Circular print specifications must use equal width and height", path: ["heightMm"] }
+).refine(
+  (value) => value.safeMarginMm * 2 < Math.min(value.widthMm, value.heightMm),
+  { message: "Safe margin must leave a printable area inside the trim size", path: ["safeMarginMm"] }
 );
 
 module.exports = {

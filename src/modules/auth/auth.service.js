@@ -68,18 +68,25 @@ async function login(payload, req, requiredRole) {
   }
   if (user.status !== "active") throw ApiError.forbidden("This account is not active");
 
-  await query("UPDATE users SET last_login_at = NOW() WHERE id = $1", [user.id]);
-  const tokens = await issueTokens(user, req);
+  const loginResult = await query(
+    `UPDATE users SET last_login_at = NOW() WHERE id = $1
+     RETURNING ${USER_COLUMNS}`,
+    [user.id]
+  );
+  if (!loginResult.rows[0]) throw ApiError.notFound("User not found");
+
+  const loggedInUser = loginResult.rows[0];
+  const tokens = await issueTokens(loggedInUser, req);
   await logAudit({
-    actorId: user.id,
+    actorId: loggedInUser.id,
     action: "auth.login",
     entityType: "user",
-    entityId: user.id,
-    metadata: { email: user.email },
+    entityId: loggedInUser.id,
+    metadata: { email: loggedInUser.email },
     req,
   });
 
-  return { user: serializeUser(user), tokens };
+  return { user: serializeUser(loggedInUser), tokens };
 }
 
 async function logout(payload, req) {

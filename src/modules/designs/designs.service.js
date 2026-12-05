@@ -11,8 +11,17 @@ function canAccess(design, userId, role) {
 
 async function assertProduct(productId) {
   if (!productId) return;
-  const result = await query("SELECT id FROM products WHERE id = $1", [productId]);
-  if (!result.rows[0]) throw ApiError.unprocessable("Product not found");
+  const result = await query(
+    `SELECT p.id
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     WHERE p.id = $1
+       AND p.active = TRUE
+       AND p.archived_at IS NULL
+       AND c.active = TRUE`,
+    [productId]
+  );
+  if (!result.rows[0]) throw ApiError.unprocessable("Active product not found");
 }
 
 async function listDesigns(userId, params = {}) {
@@ -91,7 +100,9 @@ async function createDesign(userId, payload) {
 
 async function updateDesign(id, userId, role, payload) {
   const existing = await getDesign(id, userId, role);
-  if (payload.productId !== undefined) await assertProduct(payload.productId);
+  if (payload.productId !== undefined && payload.productId !== existing.productId) {
+    await assertProduct(payload.productId);
+  }
 
   const map = {
     name: "name",
@@ -117,6 +128,10 @@ async function updateDesign(id, userId, role, payload) {
     }
   }
 
+  if (payload.productId !== undefined && payload.productId !== existing.productId) {
+    fields.push("template_id = NULL");
+  }
+
   if (!fields.length) throw ApiError.badRequest("No fields to update");
 
   values.push(id);
@@ -139,6 +154,7 @@ async function deleteDesign(id, userId, role) {
 
 async function duplicateDesign(id, userId, role) {
   const existing = await getDesign(id, userId, role);
+  if (existing.productId) await assertProduct(existing.productId);
   const result = await query(
     `INSERT INTO designs (
        user_id, product_id, name, canvas_json, canvas_width, canvas_height,

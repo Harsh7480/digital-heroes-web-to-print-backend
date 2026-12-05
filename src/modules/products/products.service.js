@@ -3,6 +3,8 @@ const ApiError = require("../../utils/ApiError");
 const slugify = require("../../utils/slugify");
 const { camelizeRow, camelizeRows, serializeProduct } = require("../../utils/serializers");
 const { getPagination, buildMeta } = require("../../utils/pagination");
+const env = require("../../config/env");
+const storage = require("../../services/storage.service");
 
 const GROUP_TO_KEY = {
   size: "sizes",
@@ -45,6 +47,14 @@ const OPTION_FIELDS = {
 
 function mapProduct(row) {
   const product = serializeProduct(row);
+  const metadata =
+    product.metadata && typeof product.metadata === "object" && !Array.isArray(product.metadata)
+      ? product.metadata
+      : {};
+  product.imageUploadId = metadata.imageUploadId || null;
+  product.image = product.imageUploadId
+    ? `${env.apiPrefix}/products/slug/${encodeURIComponent(product.slug)}/image`
+    : null;
   if (product.categoryName) {
     product.category = product.categoryName;
     delete product.categoryName;
@@ -222,6 +232,44 @@ async function getProductBySlug(slug) {
   return { ...product, ...options };
 }
 
+async function getProductImage(slug) {
+  const result = await query(
+    `SELECT u.storage_provider, u.storage_path, u.original_name, u.file_name, u.mime_type
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     JOIN uploads u ON u.id::text = p.metadata->>'imageUploadId'
+     WHERE p.slug = $1
+       AND p.active = TRUE
+       AND p.archived_at IS NULL
+       AND c.active = TRUE
+       AND u.kind = 'image'
+       AND u.deleted_at IS NULL`,
+    [slug]
+  );
+  const upload = result.rows[0];
+  if (!upload) throw ApiError.notFound("Product image not found");
+
+  const signedUrl =
+    upload.storage_provider === "supabase"
+      ? await storage.createDownloadUrl({
+          provider: upload.storage_provider,
+          storagePath: upload.storage_path,
+        })
+      : null;
+  if (upload.storage_provider === "supabase" && !signedUrl) {
+    throw new ApiError(503, "Product image is temporarily unavailable");
+  }
+  return {
+    signedUrl,
+    absolutePath:
+      upload.storage_provider === "local"
+        ? storage.getAbsolutePath({ category: "uploads", storagePath: upload.storage_path })
+        : null,
+    fileName: upload.original_name || upload.file_name,
+    mimeType: upload.mime_type,
+  };
+}
+
 async function resolveCategoryId(client, payload) {
   let result;
 
@@ -281,6 +329,12 @@ async function createProduct(payload, actorId, req) {
   const productId = await withTransaction(async (client) => {
     const categoryId = await resolveCategoryId(client, payload);
     const slug = slugify(payload.slug || payload.name);
+    if (payload.imageUploadId) {
+      await assertProductImageUpload(client, payload.imageUploadId, actorId);
+    }
+    const metadata = { ...(payload.metadata || {}) };
+    delete metadata.imageUploadId;
+    metadata.imageUploadId = payload.imageUploadId || null;
 
     const result = await client.query(
       `INSERT INTO products (
@@ -309,7 +363,7 @@ async function createProduct(payload, actorId, req) {
         payload.featured ?? false,
         payload.trending ?? false,
         payload.active ?? true,
-        payload.metadata || {},
+        metadata,
       ]
     );
 
@@ -323,7 +377,7 @@ async function createProduct(payload, actorId, req) {
 
 async function updateProduct(id, payload, actorId) {
   await withTransaction(async (client) => {
-    const existing = await client.query("SELECT id FROM products WHERE id = $1", [id]);
+    const existing = await client.query("SELECT id, metadata FROM products WHERE id = $1", [id]);
     if (!existing.rows[0]) throw ApiError.notFound("Product not found");
 
     const fields = [];
@@ -347,7 +401,6 @@ async function updateProduct(id, payload, actorId) {
       featured: "featured",
       trending: "trending",
       active: "active",
-      metadata: "metadata",
     };
 
     for (const [key, column] of Object.entries(map)) {
@@ -363,6 +416,28 @@ async function updateProduct(id, payload, actorId) {
       fields.push(`category_id = $${values.length}`);
     }
 
+    if (payload.metadata !== undefined || payload.imageUploadId !== undefined) {
+      const existingMetadata =
+        existing.rows[0].metadata &&
+        typeof existing.rows[0].metadata === "object" &&
+        !Array.isArray(existing.rows[0].metadata)
+          ? existing.rows[0].metadata
+          : {};
+      const metadata =
+        payload.metadata !== undefined ? { ...payload.metadata } : { ...existingMetadata };
+      delete metadata.imageUploadId;
+      const imageUploadId =
+        payload.imageUploadId !== undefined
+          ? payload.imageUploadId
+          : existingMetadata.imageUploadId || null;
+      if (imageUploadId && imageUploadId !== existingMetadata.imageUploadId) {
+        await assertProductImageUpload(client, imageUploadId, actorId);
+      }
+      metadata.imageUploadId = imageUploadId;
+      values.push(JSON.stringify(metadata));
+      fields.push(`metadata = $${values.length}::jsonb`);
+    }
+
     if (fields.length) {
       values.push(id);
       await client.query(
@@ -376,6 +451,21 @@ async function updateProduct(id, payload, actorId) {
   });
 
   return getProductById(id, true);
+}
+
+async function assertProductImageUpload(client, uploadId, actorId) {
+  const result = await client.query(
+    `SELECT id
+     FROM uploads
+     WHERE id = $1
+       AND user_id = $2
+       AND kind = 'image'
+       AND deleted_at IS NULL`,
+    [uploadId, actorId]
+  );
+  if (!result.rows[0]) {
+    throw ApiError.unprocessable("Product image must be an active image upload owned by the administrator");
+  }
 }
 
 async function archiveProduct(id) {
@@ -574,6 +664,7 @@ module.exports = {
   getAdminProductSummary,
   getProductById,
   getProductBySlug,
+  getProductImage,
   getProductOptions,
   createProduct,
   updateProduct,

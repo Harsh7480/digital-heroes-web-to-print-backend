@@ -35,6 +35,7 @@ function validatePrintSpecification(specification) {
     minImageDpi: numberValue(specification.minImageDpi, "minImageDpi", { min: 36, max: 1200 }),
     trimShape: specification.trimShape,
     cropMarks: specification.cropMarks === true,
+    adminConfirmed: true,
   };
 
   if (!["rectangle", "circle"].includes(spec.trimShape)) {
@@ -44,6 +45,9 @@ function validatePrintSpecification(specification) {
   }
   if (spec.trimShape === "circle" && Math.abs(spec.widthMm - spec.heightMm) > 0.1) {
     invalidDesign("Circular print specifications must use equal width and height");
+  }
+  if (spec.safeMarginMm * 2 >= Math.min(spec.widthMm, spec.heightMm)) {
+    invalidDesign("The configured safe margin leaves no printable area inside the trim size");
   }
   if (spec.trimShape === "circle" && spec.cropMarks) {
     invalidDesign("Crop marks are not supported for circular trim shapes");
@@ -132,7 +136,16 @@ function normalizeColor(color, field) {
   return color;
 }
 
-function wrapText(context, text, maxWidth) {
+function trackedTextWidth(context, text, tracking) {
+  const characters = Array.from(text);
+  return characters.reduce(
+    (width, character, index) =>
+      width + context.measureText(character).width + (index ? tracking : 0),
+    0
+  );
+}
+
+function wrapText(context, text, maxWidth, tracking = 0) {
   const lines = [];
   for (const paragraph of String(text).split(/\r?\n/)) {
     const words = paragraph.split(/\s+/).filter(Boolean);
@@ -144,21 +157,21 @@ function wrapText(context, text, maxWidth) {
     let line = "";
     for (const word of words) {
       const candidate = line ? `${line} ${word}` : word;
-      if (context.measureText(candidate).width <= maxWidth) {
+      if (trackedTextWidth(context, candidate, tracking) <= maxWidth) {
         line = candidate;
         continue;
       }
 
       if (line) lines.push(line);
-      if (context.measureText(word).width <= maxWidth) {
+      if (trackedTextWidth(context, word, tracking) <= maxWidth) {
         line = word;
         continue;
       }
 
       let fragment = "";
-      for (const character of word) {
+      for (const character of Array.from(word)) {
         const next = fragment + character;
-        if (fragment && context.measureText(next).width > maxWidth) {
+        if (fragment && trackedTextWidth(context, next, tracking) > maxWidth) {
           lines.push(fragment);
           fragment = character;
         } else {
@@ -170,6 +183,117 @@ function wrapText(context, text, maxWidth) {
     if (line) lines.push(line);
   }
   return lines;
+}
+
+function textFont(fontFamily, fontWeight, fontStyle, fontSize) {
+  return `${fontStyle}${fontWeight} ${fontSize}px "${fontFamily}"`;
+}
+
+function fitVariableText(context, text, width, height, options) {
+  const minimum = numberValue(options.minFontSize, "variable minimum font size", { min: 1, max: 1000 });
+  const maximum = numberValue(options.maxFontSize, "variable maximum font size", { min: 1, max: 1000 });
+  const starting = numberValue(options.startingFontSize, "variable starting font size", { min: 1, max: 1000 });
+  const tracking = numberValue(options.tracking ?? 0, "variable character spacing", { min: -100, max: 100 });
+  const lineHeight = numberValue(options.lineHeight ?? 1.16, "object.lineHeight", { min: 0.5, max: 5 });
+  if (minimum > maximum || starting < minimum || starting > maximum) {
+    invalidDesign("Variable text font sizes must satisfy minimum <= starting <= maximum");
+  }
+
+  const layout = (fontSize) => {
+    context.font = textFont(options.fontFamily, options.fontWeight, options.fontStyle, fontSize);
+    const lines = wrapText(context, text, width, tracking);
+    const fits = lines.length * fontSize * lineHeight <= height &&
+      lines.every((line) => trackedTextWidth(context, line, tracking) <= width);
+    return { lines, fits };
+  };
+
+  let low = minimum;
+  let high = starting;
+  if (!layout(minimum).fits) {
+    invalidDesign("CSV value does not fit its design placeholder at the minimum font size", {
+      placeholder: options.placeholder || null,
+      minimumFontSize: minimum,
+    });
+  }
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const candidate = (low + high) / 2;
+    if (layout(candidate).fits) low = candidate;
+    else high = candidate;
+  }
+
+  const result = layout(low);
+  return { fontSize: low, lines: result.lines, tracking, lineHeight: low * lineHeight };
+}
+
+function placeholderKeys(text) {
+  const keys = [];
+  const tokenPattern = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  let match;
+  while ((match = tokenPattern.exec(text))) {
+    keys.push(match[1].trim().toLowerCase());
+  }
+  return keys;
+}
+
+function validateVariableDataMappings(canvasJson, fields) {
+  if (!canvasJson || !Array.isArray(canvasJson.objects)) {
+    invalidDesign("Saved design JSON must contain an objects array");
+  }
+  const fieldKeys = new Set(fields.map((field) => String(field.label).trim().toLowerCase()));
+  const designKeys = new Set();
+  for (const object of canvasJson.objects) {
+    if (!["textbox", "i-text", "text"].includes(String(object?.type || "").toLowerCase())) continue;
+    const keys = placeholderKeys(String(object.text || ""));
+    if (keys.length > 1 && new Set(keys).size > 1) {
+      invalidDesign("Each variable text box must use one placeholder key so its fitting rules are unambiguous");
+    }
+    keys.forEach((key) => designKeys.add(key));
+  }
+  const unmapped = [...designKeys].filter((key) => !fieldKeys.has(key));
+  const unused = [...fieldKeys].filter((key) => !designKeys.has(key));
+  if (unmapped.length || unused.length) {
+    invalidDesign("CSV mappings must match every {{placeholder}} in the saved design exactly", {
+      unmappedPlaceholders: unmapped,
+      mappingsWithoutPlaceholders: unused,
+    });
+  }
+}
+
+function applyVariableDataPlaceholders(canvasJson, fields, rowData) {
+  validateVariableDataMappings(canvasJson, fields);
+  const mapped = new Map(fields.map((field) => [String(field.label).trim().toLowerCase(), field]));
+  const result = JSON.parse(JSON.stringify(canvasJson));
+  for (const object of result.objects) {
+    if (!["textbox", "i-text", "text"].includes(String(object?.type || "").toLowerCase())) continue;
+    const keys = placeholderKeys(String(object.text || ""));
+    if (!keys.length) continue;
+    const key = keys[0];
+    const field = mapped.get(key);
+    if (!field) {
+      invalidDesign(`No CSV mapping exists for design placeholder "${key}"`, { placeholder: key });
+    }
+    const value = String(rowData[field.column] ?? "");
+    if (field.required && !value.trim()) {
+      invalidDesign(`CSV value for required placeholder "${field.label}" is empty`, {
+        column: field.column,
+        placeholder: field.label,
+      });
+    }
+    const tokenPattern = /\{\{\s*([^{}]+?)\s*\}\}/g;
+    object.text = String(object.text).replace(tokenPattern, (token, rawKey) =>
+      rawKey.trim().toLowerCase() === key ? value : token
+    );
+    object.fontSize = field.size;
+    object.charSpacing = field.tracking;
+    object.variableTextFit = {
+      placeholder: field.label,
+      minFontSize: field.minFontSize,
+      maxFontSize: field.maxFontSize,
+      startingFontSize: field.size,
+      tracking: field.tracking,
+    };
+  }
+  return result;
 }
 
 function validateDesign({ canvasJson, printableArea, specification, assets = new Map() }) {
@@ -285,9 +409,14 @@ function validateDesign({ canvasJson, printableArea, specification, assets = new
       if (typeof object.text !== "string" || !object.text.trim()) {
         invalidDesign("A text object is missing printable text");
       }
-      if (bounds.left < safeLeft || bounds.top < safeTop || bounds.right > safeRight || bounds.bottom > safeBottom) {
-        warnings.push("Text extends outside the configured safe margin.");
-      }
+    }
+    if (
+      bounds.left < safeLeft ||
+      bounds.top < safeTop ||
+      bounds.right > safeRight ||
+      bounds.bottom > safeBottom
+    ) {
+      warnings.push(`A ${type} element extends outside the configured safe margin.`);
     }
   }
 
@@ -362,34 +491,61 @@ function drawShape(context, object, bounds, type) {
 function drawText(context, object, bounds) {
   const width = bounds.width;
   const height = bounds.height;
-  const fontSize = numberValue(object.fontSize ?? 16, "object.fontSize", { min: 1, max: 1000 });
+  let fontSize = numberValue(object.fontSize ?? 16, "object.fontSize", { min: 1, max: 1000 });
   const fontFamily = String(object.fontFamily || "sans-serif")
     .split(",")[0]
     .replace(/[^a-zA-Z0-9 _-]/g, "")
     .trim() || "sans-serif";
   const fontWeight = String(object.fontWeight || "400").replace(/[^a-zA-Z0-9]/g, "") || "400";
   const fontStyle = object.fontStyle === "italic" ? "italic " : "";
-  context.font = `${fontStyle}${fontWeight} ${fontSize}px "${fontFamily}"`;
+  context.font = textFont(fontFamily, fontWeight, fontStyle, fontSize);
   context.textBaseline = "top";
   context.textAlign = ["left", "center", "right"].includes(object.textAlign) ? object.textAlign : "left";
   const fill = normalizeColor(object.fill, "text fill") || "#000000";
   const lineHeight = fontSize * numberValue(object.lineHeight ?? 1.16, "object.lineHeight", { min: 0.5, max: 5 });
-  const lines = wrapText(context, object.text, width);
-  const alignX = context.textAlign === "center" ? width / 2 : context.textAlign === "right" ? width : 0;
+  const fit = object.variableTextFit
+    ? fitVariableText(context, object.text, width, height, {
+        ...object.variableTextFit,
+        fontFamily,
+        fontWeight,
+        fontStyle,
+        lineHeight: object.lineHeight,
+      })
+    : null;
+  if (fit) fontSize = fit.fontSize;
+  context.font = textFont(fontFamily, fontWeight, fontStyle, fontSize);
+  const effectiveLineHeight = fit?.lineHeight ?? lineHeight;
+  const tracking = fit?.tracking ?? 0;
+  const lines = fit?.lines ?? wrapText(context, object.text, width);
   context.save();
   context.beginPath();
   context.rect(0, 0, width, height);
   context.clip();
   context.fillStyle = fill;
-  lines.forEach((line, index) => context.fillText(line, alignX, index * lineHeight));
+  lines.forEach((line, index) => drawTrackedText(context, line, width, index * effectiveLineHeight, tracking));
   context.restore();
 
   const stroke = normalizeColor(object.stroke, "text stroke");
   if (stroke && Number(object.strokeWidth) > 0) {
     context.strokeStyle = stroke;
     context.lineWidth = Number(object.strokeWidth);
-    lines.forEach((line, index) => context.strokeText(line, alignX, index * lineHeight));
+    lines.forEach((line, index) =>
+      drawTrackedText(context, line, width, index * effectiveLineHeight, tracking, true)
+    );
   }
+}
+
+function drawTrackedText(context, text, width, y, tracking, stroke = false) {
+  const textWidth = trackedTextWidth(context, text, tracking);
+  const alignment = context.textAlign;
+  let x = alignment === "center" ? (width - textWidth) / 2 : alignment === "right" ? width - textWidth : 0;
+  context.textAlign = "left";
+  const draw = stroke ? context.strokeText.bind(context) : context.fillText.bind(context);
+  for (const character of Array.from(text)) {
+    draw(character, x, y);
+    x += context.measureText(character).width + tracking;
+  }
+  context.textAlign = alignment;
 }
 
 function withPngResolution(buffer, dpi) {
@@ -507,5 +663,8 @@ module.exports = {
   validatePrintSpecification,
   validateDesign,
   getImageUploadId,
+  validateVariableDataMappings,
+  applyVariableDataPlaceholders,
+  fitVariableText,
   buildDesignProductionPng,
 };

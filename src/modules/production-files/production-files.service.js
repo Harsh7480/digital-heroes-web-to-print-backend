@@ -3,12 +3,14 @@ const { query, withTransaction } = require("../../config/database");
 const env = require("../../config/env");
 const ApiError = require("../../utils/ApiError");
 const { camelizeRow } = require("../../utils/serializers");
-const { sanitizeFileName } = require("../../utils/file");
 const { validateUploadFile } = require("../../utils/file-signature");
 const storage = require("../../services/storage.service");
+const { buildProductionFileNaming } = require("../../services/production-file-naming.service");
 const { buildDesignProductionPdf } = require("../../services/file-generation.service");
 const {
   buildDesignProductionPng,
+  applyVariableDataPlaceholders,
+  validateVariableDataMappings,
   getImageUploadId,
   validatePrintSpecification,
 } = require("../../services/design-renderer.service");
@@ -23,6 +25,12 @@ function downloadPath(fileId) {
 
 function canAccessOrder(order, userId, role) {
   return INTERNAL_ROLES.includes(role) || order.user_id === userId;
+}
+
+function assertInternalRole(role) {
+  if (!INTERNAL_ROLES.includes(role)) {
+    throw ApiError.forbidden("Production files are only available to internal users");
+  }
 }
 
 function serializeFile(row) {
@@ -323,6 +331,132 @@ async function getProductionReadiness(orderId, client = null, { verifyStoredAsse
   };
 }
 
+async function getVariableDataTarget(orderId, orderItemId, actorId, role, fields) {
+  assertInternalRole(role);
+  const order = await loadOrder(orderId, actorId, role);
+  const items = await loadOrderItems(orderId);
+  const item = items.find((entry) => entry.id === orderItemId);
+  if (!item) {
+    throw ApiError.unprocessable("The selected order item does not belong to the CSV job order", {
+      orderId,
+      orderItemId,
+    });
+  }
+  if (!item.design_id || !item.saved_design_id || item.design_deleted_at) {
+    throw ApiError.conflict("The selected order item needs an active saved design before CSV production");
+  }
+  if (item.design_user_id !== order.user_id) {
+    throw ApiError.forbidden("The selected design does not belong to the order customer");
+  }
+
+  const { sizeLabel, specification } = resolveDimensions(item);
+  const configuredSize = String(
+    item.configuration?.resolved?.size || item.configuration?.size || "default"
+  ).trim();
+  if (configuredSize.toLowerCase() !== sizeLabel.toLowerCase()) {
+    throw ApiError.conflict("The order size configuration is inconsistent");
+  }
+  const designSize = item.design_printable_area?.sizeLabel;
+  if (typeof designSize === "string" && designSize.trim().toLowerCase() !== sizeLabel.toLowerCase()) {
+    throw ApiError.conflict("The saved design size does not match the order item size");
+  }
+  validateVariableDataMappings(item.design_canvas_json, fields);
+  return { order, item, sizeLabel, specification };
+}
+
+async function prepareVariableDataProduction(orderId, orderItemId, actorId, role, fields) {
+  assertInternalRole(role);
+  const order = await loadOrder(orderId, actorId, role);
+  if (!GENERATABLE_STATUSES.includes(order.status)) {
+    throw ApiError.conflict(`Production files cannot be generated while the order is ${order.status}`);
+  }
+
+  const readiness = await getProductionReadiness(orderId);
+  if (!readiness.eligible) {
+    throw ApiError.conflict("Production files are locked until all readiness requirements pass", {
+      reasons: readiness.reasons,
+    });
+  }
+
+  const target = await getVariableDataTarget(orderId, orderItemId, actorId, role, fields);
+  const proof = await loadApprovedProof(orderId, target.item);
+  const assets = await loadDesignAssets(target.item);
+  return {
+    ...target,
+    proof,
+    assets,
+    productionJobId: await loadJobId(orderId),
+    generatedAt: new Date(),
+    fields,
+  };
+}
+
+async function renderVariableDataRow(context, { data, rowNumber, variableDataJobId, variableDataRowId }) {
+  const canvasJson = applyVariableDataPlaceholders(context.item.design_canvas_json, context.fields, data);
+  const png = await buildDesignProductionPng({
+    canvasJson,
+    printableArea: context.item.design_printable_area || {},
+    specification: context.specification,
+    assets: context.assets,
+  });
+  const pdf = await buildDesignProductionPdf({
+    pngBuffer: png.buffer,
+    specification: png.specification,
+    title: `${context.order.order_number} - ${context.item.product_name || "Print artwork"} - Row ${rowNumber}`,
+  });
+  const generationId = crypto.randomUUID();
+  const designHash = crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ canvasJson, printableArea: context.item.design_printable_area, specification: context.specification }))
+    .digest("hex");
+  const outputs = [
+    { type: "pdf", buffer: pdf, mimeType: "application/pdf" },
+    { type: "png", buffer: png.buffer, mimeType: "image/png" },
+  ].map((output) => {
+    const naming = buildProductionFileNaming({
+      order: context.order,
+      item: context.item,
+      generationId,
+      fileType: output.type,
+      rowNumber,
+      date: context.generatedAt,
+    });
+    return {
+      ...output,
+      fileName: naming.fileName,
+      folder: naming.folder,
+      metadata: {
+        ...makeOutputMetadata({
+          order: context.order,
+          item: context.item,
+          sizeLabel: context.sizeLabel,
+          specification: png.specification,
+          proof: context.proof,
+          png,
+          generationId,
+          fileType: output.type,
+          designHash,
+        }),
+        variableDataJobId,
+        variableDataRowId,
+        csvRowNumber: rowNumber,
+      },
+    };
+  });
+
+  return {
+    orderId: context.order.id,
+    jobId: context.productionJobId,
+    orderItemId: context.item.id,
+    designId: context.item.design_id,
+    proofId: context.proof?.id || null,
+    generationId,
+    folder: outputs[0].folder,
+    outputs,
+    status: png.warnings.length ? "flagged" : "ready",
+  };
+}
+
 async function loadJobId(orderId) {
   const result = await query("SELECT id FROM production_jobs WHERE order_id = $1", [orderId]);
   return result.rows[0]?.id || null;
@@ -366,12 +500,19 @@ function makeOutputMetadata({
 }
 
 async function generateFiles(orderId, options = {}, actorId, role) {
-  const order = await loadOrder(orderId, actorId, role);
   if (!INTERNAL_ROLES.includes(role)) {
     throw ApiError.forbidden("Only administrators and staff can generate production files");
   }
+  const order = await loadOrder(orderId, actorId, role);
   if (!GENERATABLE_STATUSES.includes(order.status)) {
     throw ApiError.conflict(`Production files cannot be generated while the order is ${order.status}`);
+  }
+
+  const readiness = await getProductionReadiness(orderId);
+  if (!readiness.eligible) {
+    throw ApiError.conflict("Production files are locked until all readiness requirements pass", {
+      reasons: readiness.reasons,
+    });
   }
 
   const existing = await query("SELECT COUNT(*)::int AS total FROM production_files WHERE order_id = $1", [
@@ -388,6 +529,7 @@ async function generateFiles(orderId, options = {}, actorId, role) {
   if (!items.length) throw ApiError.conflict("This order has no items to produce");
 
   const generationId = crypto.randomUUID();
+  const generatedAt = new Date();
   const jobId = await loadJobId(orderId);
   const storedOutputs = [];
   let databaseRowsCommitted = false;
@@ -443,20 +585,21 @@ async function generateFiles(orderId, options = {}, actorId, role) {
         .createHash("sha256")
         .update(JSON.stringify({ canvasJson, printArea, specification }))
         .digest("hex");
-      const baseName = sanitizeFileName(
-        `${order.order_number}-${item.product_name || "artwork"}-${generationId}`,
-        "production-artwork"
-      );
-      const folder = `${order.order_number}/${item.id}/${generationId}`;
-
       for (const output of [
-        { type: "pdf", fileName: `${baseName}.pdf`, buffer: pdf, mimeType: "application/pdf" },
-        { type: "png", fileName: `${baseName}.png`, buffer: png.buffer, mimeType: "image/png" },
+        { type: "pdf", buffer: pdf, mimeType: "application/pdf" },
+        { type: "png", buffer: png.buffer, mimeType: "image/png" },
       ]) {
+        const naming = buildProductionFileNaming({
+          order,
+          item,
+          generationId,
+          fileType: output.type,
+          date: generatedAt,
+        });
         const stored = await storage.saveBuffer({
           category: "production",
-          folder,
-          fileName: output.fileName,
+          folder: naming.folder,
+          fileName: naming.fileName,
           buffer: output.buffer,
           mimeType: output.mimeType,
         });
@@ -468,7 +611,7 @@ async function generateFiles(orderId, options = {}, actorId, role) {
           proofId: proof?.id || null,
           generationId,
           fileType: output.type,
-          fileName: output.fileName,
+          fileName: naming.fileName,
           stored,
           status: png.warnings.length ? "flagged" : "ready",
           metadata: makeOutputMetadata({
@@ -566,6 +709,7 @@ async function generateFiles(orderId, options = {}, actorId, role) {
 }
 
 async function listFiles(orderId, params = {}, userId, role) {
+  assertInternalRole(role);
   await loadOrder(orderId, userId, role);
   const values = [orderId];
   let filter = "";
@@ -585,6 +729,7 @@ async function listFiles(orderId, params = {}, userId, role) {
 }
 
 async function getGenerationStatus(orderId, userId, role) {
+  assertInternalRole(role);
   await loadOrder(orderId, userId, role);
   const result = await query(
     `SELECT file_type, status, COUNT(*)::int AS count
@@ -634,6 +779,7 @@ async function loadFile(fileId) {
 }
 
 async function getDownload(fileId, userId, role) {
+  assertInternalRole(role);
   const file = await loadFile(fileId);
   if (!canAccessOrder({ user_id: file.order_user_id }, userId, role)) {
     throw ApiError.forbidden("You cannot download this production file");
@@ -655,6 +801,9 @@ module.exports = {
   listFiles,
   getGenerationStatus,
   getProductionReadiness,
+  getVariableDataTarget,
+  prepareVariableDataProduction,
+  renderVariableDataRow,
   getDownload,
   loadOrder,
   loadFile,

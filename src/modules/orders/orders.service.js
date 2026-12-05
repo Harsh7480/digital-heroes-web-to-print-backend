@@ -22,6 +22,16 @@ const ORDER_STATUS_TRANSITIONS = {
   refunded: [],
 };
 
+const DELIVERY_STATUS_TRANSITIONS = {
+  order_placed: ["processing"],
+  processing: ["shipped_in_transit"],
+  shipped_in_transit: ["out_for_delivery", "delivery_failed"],
+  out_for_delivery: ["delivered", "delivery_failed"],
+  delivered: ["returned"],
+  delivery_failed: ["shipped_in_transit", "returned"],
+  returned: [],
+};
+
 function canAccessOrder(order, userId, role) {
   if (["admin", "staff"].includes(role)) return true;
   return order.user_id === userId;
@@ -243,6 +253,11 @@ async function createOrder(userId, payload, role = "customer", req = null) {
        VALUES ($1, 'pending_payment', 'quote', 'Order created', $2)`,
       [order.id, userId]
     );
+    await client.query(
+      `INSERT INTO order_delivery_status_history (order_id, delivery_status, note, changed_by)
+       VALUES ($1, 'order_placed', 'Order placed', $2)`,
+      [order.id, userId]
+    );
 
     await ensureJob(order.id, client, { stage: "quote" });
 
@@ -319,7 +334,8 @@ async function listUserOrders(userId, params = {}) {
 async function getOrder(orderId, userId, role = "customer", client = null) {
   const db = client || { query };
   const result = await db.query(
-    `SELECT o.*, u.name AS customer_name, u.email AS customer_email
+    `SELECT o.*, u.name AS customer_name, u.email AS customer_email,
+            u.phone AS customer_phone, u.company AS customer_company
      FROM orders o
      JOIN users u ON u.id = o.user_id
      WHERE o.id = $1`,
@@ -353,6 +369,10 @@ async function getOrderStatus(orderId, userId, role) {
     "SELECT * FROM order_status_history WHERE order_id = $1 ORDER BY created_at ASC",
     [orderId]
   );
+  const deliveryHistory = await query(
+    "SELECT * FROM order_delivery_status_history WHERE order_id = $1 ORDER BY created_at ASC",
+    [orderId]
+  );
   const productionHistory = job.rows[0]
     ? await query(
         "SELECT * FROM production_job_history WHERE job_id = $1 ORDER BY created_at ASC",
@@ -364,10 +384,12 @@ async function getOrderStatus(orderId, userId, role) {
     orderId: order.id,
     orderNumber: order.order_number,
     status: order.status,
+    deliveryStatus: order.delivery_status,
     productionStage: order.production_stage,
     progress: job.rows[0]?.progress || 0,
     job: job.rows[0] ? camelizeRow(job.rows[0]) : null,
     history: camelizeRows(history.rows),
+    deliveryHistory: camelizeRows(deliveryHistory.rows),
     productionHistory: camelizeRows(productionHistory.rows),
     updatedAt: order.updated_at,
   };
@@ -493,6 +515,13 @@ async function adminListOrders(params = {}) {
   const { page, limit, offset } = getPagination(params);
   const conditions = [];
   const values = [];
+  const latestPaymentJoin = `LEFT JOIN LATERAL (
+    SELECT pay.status, pay.provider
+    FROM payments pay
+    WHERE pay.order_id = o.id
+    ORDER BY pay.created_at DESC
+    LIMIT 1
+  ) latest_payment ON TRUE`;
 
   if (params.status) {
     values.push(params.status);
@@ -504,16 +533,21 @@ async function adminListOrders(params = {}) {
     conditions.push(`o.production_stage = $${values.length}`);
   }
 
+  if (params.paymentStatus) {
+    values.push(params.paymentStatus);
+    conditions.push(`latest_payment.status = $${values.length}`);
+  }
+
   if (params.search) {
     values.push(`%${params.search}%`);
     conditions.push(
-      `(o.order_number ILIKE $${values.length} OR u.name ILIKE $${values.length} OR u.email ILIKE $${values.length})`
+      `(o.order_number ILIKE $${values.length} OR u.name ILIKE $${values.length} OR u.email ILIKE $${values.length} OR u.phone ILIKE $${values.length} OR u.company ILIKE $${values.length})`
     );
   }
 
   if (params.customer) {
     values.push(`%${params.customer}%`);
-    conditions.push(`(u.name ILIKE $${values.length} OR u.email ILIKE $${values.length})`);
+    conditions.push(`(u.name ILIKE $${values.length} OR u.email ILIKE $${values.length} OR u.phone ILIKE $${values.length} OR u.company ILIKE $${values.length})`);
   }
 
   if (params.dateFrom) {
@@ -528,14 +562,22 @@ async function adminListOrders(params = {}) {
 
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const countResult = await query(
-    `SELECT COUNT(*)::int AS total FROM orders o JOIN users u ON u.id = o.user_id ${where}`,
+    `SELECT COUNT(*)::int AS total
+     FROM orders o
+     JOIN users u ON u.id = o.user_id
+     ${latestPaymentJoin}
+     ${where}`,
     values
   );
 
   const result = await query(
-    `SELECT o.*, u.name AS customer_name, u.email AS customer_email
+    `SELECT o.*, u.name AS customer_name, u.email AS customer_email,
+            u.phone AS customer_phone, u.company AS customer_company,
+            latest_payment.status AS payment_status,
+            latest_payment.provider AS payment_provider
      FROM orders o
      JOIN users u ON u.id = o.user_id
+     ${latestPaymentJoin}
      ${where}
      ORDER BY o.created_at DESC
      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
@@ -674,6 +716,51 @@ async function updateOrderStatus(orderId, status, payload, actorId) {
   return order;
 }
 
+async function updateOrderDeliveryStatus(orderId, status, payload, actorId) {
+  await withTransaction(async (client) => {
+    const result = await client.query(
+      "SELECT id, user_id, order_number, status, delivery_status FROM orders WHERE id = $1 FOR UPDATE",
+      [orderId]
+    );
+    const order = result.rows[0];
+    if (!order) throw ApiError.notFound("Order not found");
+    if (["cancelled", "refunded"].includes(order.status)) {
+      throw ApiError.conflict("Delivery status cannot be changed for a cancelled or refunded order");
+    }
+    if (order.delivery_status === status) return;
+
+    const allowed = DELIVERY_STATUS_TRANSITIONS[order.delivery_status] || [];
+    if (!allowed.includes(status)) {
+      throw ApiError.conflict(
+        `Cannot change delivery status from ${order.delivery_status} to ${status}`,
+        { currentStatus: order.delivery_status, allowedStatuses: allowed }
+      );
+    }
+
+    await client.query(
+      "UPDATE orders SET delivery_status = $2, updated_at = NOW() WHERE id = $1",
+      [orderId, status]
+    );
+    await client.query(
+      `INSERT INTO order_delivery_status_history (order_id, delivery_status, note, changed_by)
+       VALUES ($1, $2, $3, $4)`,
+      [orderId, status, payload.note || null, actorId]
+    );
+    await client.query(
+      `INSERT INTO notifications (user_id, title, body, type, data)
+       VALUES ($1, $2, $3, 'order', $4)`,
+      [
+        order.user_id,
+        `Delivery update for order ${order.order_number}`,
+        payload.note || `Delivery status is now ${status.replaceAll("_", " ")}.`,
+        { orderId, deliveryStatus: status },
+      ]
+    );
+  });
+
+  return getOrder(orderId, null, "admin");
+}
+
 async function updateItemArtwork(orderId, itemId, userId, uploadId) {
   return withTransaction(async (client) => {
     const orderResult = await client.query(
@@ -726,8 +813,10 @@ module.exports = {
   cancelOrder,
   adminListOrders,
   updateOrderStatus,
+  updateOrderDeliveryStatus,
   updateItemArtwork,
   ORDER_STATUS_TRANSITIONS,
+  DELIVERY_STATUS_TRANSITIONS,
   canAccessOrder,
   loadOrder,
   resolveProductId,

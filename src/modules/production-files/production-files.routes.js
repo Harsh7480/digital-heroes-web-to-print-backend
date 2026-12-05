@@ -21,8 +21,14 @@ router.post(
   validate(generateFilesSchema),
   controller.generate
 );
-router.get("/order/:orderId/status", validate(orderIdParamsSchema, "params"), controller.getStatus);
-router.get("/order/:orderId", validate(orderIdParamsSchema, "params"), validate(listFilesQuerySchema, "query"), controller.listByOrder);
-router.get("/:fileId/download", validate(fileIdParamsSchema, "params"), controller.download);
+router.get("/order/:orderId/status", internalOnly, validate(orderIdParamsSchema, "params"), controller.getStatus);
+router.get(
+  "/order/:orderId",
+  internalOnly,
+  validate(orderIdParamsSchema, "params"),
+  validate(listFilesQuerySchema, "query"),
+  controller.listByOrder
+);
+router.get("/:fileId/download", internalOnly, validate(fileIdParamsSchema, "params"), controller.download);
 
 module.exports = router;

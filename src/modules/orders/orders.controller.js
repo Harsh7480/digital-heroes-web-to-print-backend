@@ -113,6 +113,24 @@ const adminUpdateStatus = asyncHandler(async (req, res) => {
   return sendSuccess(res, order, 200, { message: "Order status updated" });
 });
 
+const adminUpdateDeliveryStatus = asyncHandler(async (req, res) => {
+  const order = await service.updateOrderDeliveryStatus(
+    req.validatedParams.id,
+    req.body.status,
+    req.body,
+    req.user.id
+  );
+  await logAudit({
+    actorId: req.user.id,
+    action: "order.delivery_status_updated",
+    entityType: "order",
+    entityId: order.id,
+    metadata: { deliveryStatus: req.body.status, note: req.body.note || null },
+    req,
+  });
+  return sendSuccess(res, order, 200, { message: "Delivery status updated" });
+});
+
 module.exports = {
   create,
   list,
@@ -125,5 +143,6 @@ module.exports = {
   adminList,
   adminGetById,
   adminUpdateStatus,
+  adminUpdateDeliveryStatus,
   adminSearch: adminList,
 };

@@ -2,6 +2,7 @@ const express = require("express");
 const controller = require("./variable-data.controller");
 const validate = require("../../middlewares/validate.middleware");
 const { authenticate } = require("../../middlewares/auth.middleware");
+const { internalOnly } = require("../../middlewares/role.middleware");
 const { csvUpload } = require("../../middlewares/upload.middleware");
 const {
   uploadCsvSchema,
@@ -36,11 +37,12 @@ router.get(
 );
 router.post(
   "/:id/generate",
+  internalOnly,
   validate(jobIdParamsSchema, "params"),
   validate(generateJobSchema),
   controller.generate
 );
 router.get("/:id/status", validate(jobIdParamsSchema, "params"), controller.getStatus);
-router.get("/:id/files", validate(jobIdParamsSchema, "params"), controller.getFiles);
+router.get("/:id/files", internalOnly, validate(jobIdParamsSchema, "params"), controller.getFiles);
 
 module.exports = router;

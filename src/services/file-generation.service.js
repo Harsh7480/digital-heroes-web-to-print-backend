@@ -2,6 +2,7 @@ const { PDFDocument, StandardFonts, rgb } = require("pdf-lib");
 const { PNG } = require("pngjs");
 const env = require("../config/env");
 const { mmToPoints, mmToPixels } = require("../utils/measure");
+const { validatePrintSpecification } = require("./design-renderer.service");
 
 function safeText(value) {
   return String(value ?? "").replace(/[^\x20-\x7E]/g, "?");
@@ -172,10 +173,9 @@ async function buildProductionPdf({
 }
 
 async function buildDesignProductionPdf({ pngBuffer, specification, title = "Print production file" }) {
-  const widthMm = Number(specification.widthMm);
-  const heightMm = Number(specification.heightMm);
-  const bleedMm = Number(specification.bleedMm);
-  const cropMarginMm = specification.cropMarks ? 5 : 0;
+  const printSpec = validatePrintSpecification(specification);
+  const { widthMm, heightMm, bleedMm, dpi, minImageDpi, cropMarks, trimShape } = printSpec;
+  const cropMarginMm = cropMarks ? 5 : 0;
   const trimWidth = mmToPoints(widthMm);
   const trimHeight = mmToPoints(heightMm);
   const bleed = mmToPoints(bleedMm);
@@ -187,6 +187,19 @@ async function buildDesignProductionPdf({ pngBuffer, specification, title = "Pri
 
   const doc = await PDFDocument.create();
   doc.setTitle(safeText(title));
+  doc.setSubject(
+    `Trim ${widthMm} x ${heightMm} mm; bleed ${bleedMm} mm; resolution ${dpi} DPI; minimum image resolution ${minImageDpi} DPI`
+  );
+  doc.setKeywords([
+    "web-to-print",
+    `trim-width-mm:${widthMm}`,
+    `trim-height-mm:${heightMm}`,
+    `bleed-mm:${bleedMm}`,
+    `resolution-dpi:${dpi}`,
+    `minimum-image-dpi:${minImageDpi}`,
+    `trim-shape:${trimShape}`,
+    `crop-marks:${cropMarks}`,
+  ]);
   doc.setProducer("Digital Heroes Production Engine");
   doc.setCreator("digital-heroes-web-to-print-backend");
   const page = doc.addPage([pageWidth, pageHeight]);
@@ -199,8 +212,9 @@ async function buildDesignProductionPdf({ pngBuffer, specification, title = "Pri
   });
   page.setBleedBox(cropMargin, cropMargin, fullWidth, fullHeight);
   page.setTrimBox(cropMargin + bleed, cropMargin + bleed, trimWidth, trimHeight);
+  page.setArtBox(cropMargin + bleed, cropMargin + bleed, trimWidth, trimHeight);
 
-  if (specification.cropMarks) {
+  if (cropMarks) {
     const trimLeft = cropMargin + bleed;
     const trimBottom = cropMargin + bleed;
     const trimRight = trimLeft + trimWidth;
