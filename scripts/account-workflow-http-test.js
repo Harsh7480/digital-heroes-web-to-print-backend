@@ -77,6 +77,7 @@ async function main() {
   const database = require("../src/config/database");
   const passwords = require("../src/utils/password");
   const audit = require("../src/services/audit.service");
+  const adminService = require("../src/modules/admin/admin.service");
   const users = new Map();
   const refreshTokens = new Map();
   let registrationSequence = 610;
@@ -106,6 +107,7 @@ async function main() {
     query: database.query,
     withTransaction: database.withTransaction,
     logAudit: audit.logAudit,
+    dashboard: adminService.getDashboard,
     env: {
       nodeEnv: env.nodeEnv,
       isProduction: env.isProduction,
@@ -198,15 +200,33 @@ async function main() {
 
     if (normalized.startsWith("insert into refresh_tokens")) {
       refreshTokens.set(params[1], {
+        id: `refresh-${refreshTokens.size + 1}`,
         user_id: params[0],
+        expires_at: params[2],
         revoked_at: null,
       });
       return { rows: [] };
     }
 
+    if (normalized.startsWith("select rt.*, u.email, u.name, u.role, u.status")) {
+      const token = refreshTokens.get(params[0]);
+      if (!token) return { rows: [] };
+      const user = users.get(token.user_id);
+      return {
+        rows: user ? [{ ...token, email: user.email, name: user.name, role: user.role, status: user.status }] : [],
+      };
+    }
+
     if (normalized.startsWith("update refresh_tokens set revoked_at = now() where user_id = $1")) {
       for (const token of refreshTokens.values()) {
         if (token.user_id === params[0] && !token.revoked_at) token.revoked_at = new Date();
+      }
+      return { rows: [] };
+    }
+
+    if (normalized.startsWith("update refresh_tokens set revoked_at = now() where id = $1")) {
+      for (const token of refreshTokens.values()) {
+        if (token.id === params[0] && !token.revoked_at) token.revoked_at = new Date();
       }
       return { rows: [] };
     }
@@ -245,6 +265,7 @@ async function main() {
       }
     };
     audit.logAudit = async () => {};
+    adminService.getDashboard = async () => ({ summary: "admin dashboard ok" });
 
     for (const modulePath of [
       "../src/middlewares/auth.middleware",
@@ -408,6 +429,41 @@ async function main() {
     });
     assert.equal(adminLogin.status, 200);
     assert.equal(adminLogin.body.data.user.role, "admin");
+    const adminCookie = cookieHeader(adminLogin);
+    assert.ok(adminCookie.includes("dh_access_token="));
+    assert.ok(adminCookie.includes("dh_refresh_token="));
+
+    const adminProfile = await request(server, "GET", "/api/v1/auth/me", {
+      cookie: adminCookie,
+    });
+    assert.equal(adminProfile.status, 200, adminProfile.body?.message);
+    assert.equal(adminProfile.body.data.id, ADMIN_ID);
+    assert.equal(adminProfile.body.data.role, "admin");
+
+    const adminDashboard = await request(server, "GET", "/api/v1/admin/dashboard", {
+      cookie: adminCookie,
+    });
+    assert.equal(adminDashboard.status, 200, adminDashboard.body?.message);
+    assert.equal(adminDashboard.body.data.summary, "admin dashboard ok");
+
+    const customerAdminDashboard = await request(server, "GET", "/api/v1/admin/dashboard", {
+      cookie: registeredCookie,
+    });
+    assert.equal(customerAdminDashboard.status, 403);
+
+    const adminRefresh = await request(server, "POST", "/api/v1/auth/refresh-token", {
+      cookie: adminCookie,
+      body: {},
+    });
+    assert.equal(adminRefresh.status, 200, adminRefresh.body?.message);
+    assert.equal(adminRefresh.body.data.refreshed, true);
+
+    const refreshedAdminProfile = await request(server, "GET", "/api/v1/auth/me", {
+      cookie: cookieHeader(adminRefresh),
+    });
+    assert.equal(refreshedAdminProfile.status, 200, refreshedAdminProfile.body?.message);
+    assert.equal(refreshedAdminProfile.body.data.id, ADMIN_ID);
+    assert.equal(refreshedAdminProfile.body.data.role, "admin");
 
     const customerAdminLogin = await request(server, "POST", "/api/v1/auth/admin/login", {
       body: { email: registeredUser.email, password: NEXT_PASSWORD },
@@ -424,7 +480,7 @@ async function main() {
     assert.ok(logout.headers["set-cookie"].every((cookie) => /dh_(access|refresh)_token=;/i.test(cookie)));
 
     console.log(
-      "Account workflow HTTP tests passed: registration, duplicate handling, login/logout, profile ownership, password change, and admin login."
+      "Account workflow HTTP tests passed: registration, duplicate handling, login/logout, profile ownership, password change, admin session refresh, and admin dashboard access."
     );
   } finally {
     if (server) {
@@ -435,6 +491,7 @@ async function main() {
     database.query = original.query;
     database.withTransaction = original.withTransaction;
     audit.logAudit = original.logAudit;
+    adminService.getDashboard = original.dashboard;
     env.nodeEnv = original.env.nodeEnv;
     env.isProduction = original.env.isProduction;
     env.authRateLimitMax = original.env.authRateLimitMax;

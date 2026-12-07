@@ -218,6 +218,105 @@ async function calculatePrice(params, client = null) {
   };
 }
 
+async function resolveQuoteProduct(item, client) {
+  if (item.productId) return loadProduct(item.productId, client);
+
+  const db = executor(client);
+  const result = await db.query(
+    `SELECT p.*
+     FROM products p
+     JOIN categories c ON c.id = p.category_id
+     WHERE p.slug = $1 AND p.active = TRUE AND p.archived_at IS NULL AND c.active = TRUE`,
+    [item.productSlug]
+  );
+  const product = result.rows[0];
+  if (!product) throw ApiError.notFound(`Product not found: ${item.productSlug}`);
+  return product;
+}
+
+function quoteItemConfiguration(item) {
+  const config = { ...(item.configuration || {}) };
+  const keys = ["size", "material", "stock", "finish", "turnaround", "orientation", "width", "height", "unit"];
+  for (const key of keys) {
+    if (item[key] !== undefined) config[key] = item[key];
+  }
+  return config;
+}
+
+async function calculateCartQuote(items, client = null) {
+  const quotes = [];
+  let subtotal = 0;
+  let discount = 0;
+  let gst = 0;
+  let total = 0;
+  let currency = env.currency;
+  let taxType = env.taxType;
+  let gstRate = env.gstRate;
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    try {
+      const product = await resolveQuoteProduct(item, client);
+      const quote = await calculatePrice(
+        {
+          productId: product.id,
+          quantity: item.quantity,
+          configuration: quoteItemConfiguration(item),
+        },
+        client
+      );
+
+      if (!quotes.length) {
+        currency = quote.currency;
+        taxType = quote.taxType;
+        gstRate = quote.gstRate;
+      } else if (quote.currency !== currency) {
+        throw ApiError.unprocessable("All cart items must use the same currency");
+      }
+
+      quotes.push({
+        key: item.key || null,
+        index,
+        valid: true,
+        ...quote,
+        productSlug: product.slug,
+      });
+      subtotal += quote.subtotal;
+      discount += quote.discount;
+      gst += quote.gst;
+      total += quote.total;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.statusCode >= 500) throw error;
+      quotes.push({
+        key: item.key || null,
+        index,
+        valid: false,
+        productId: item.productId || null,
+        productSlug: item.productSlug || null,
+        quantity: item.quantity,
+        error: error.message,
+      });
+    }
+  }
+
+  return {
+    valid: quotes.every((quote) => quote.valid),
+    items: quotes,
+    summary: {
+      itemCount: quotes.reduce((sum, quote) => sum + Number(quote.quantity || 0), 0),
+      lineCount: quotes.length,
+      pricedLineCount: quotes.filter((quote) => quote.valid).length,
+      subtotal: roundMoney(subtotal),
+      discount: roundMoney(discount),
+      gst: roundMoney(gst),
+      taxType,
+      gstRate,
+      total: roundMoney(total),
+      currency,
+    },
+  };
+}
+
 async function getPricingRules(productId, client = null) {
   const db = executor(client);
   await loadProduct(productId, client);
@@ -338,6 +437,7 @@ async function deleteRule(ruleId) {
 
 module.exports = {
   calculatePrice,
+  calculateCartQuote,
   getPricingRules,
   getDiscounts,
   listAllRules,

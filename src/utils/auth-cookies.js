@@ -23,9 +23,10 @@ function getCookie(req, name) {
 function cookieOptions(maxAge) {
   return {
     httpOnly: true,
-    secure: env.isProduction,
-    sameSite: env.isProduction ? "none" : "lax",
+    secure: env.cookieSecure ?? env.isProduction,
+    sameSite: env.cookieSameSite || (env.isProduction ? "none" : "lax"),
     path: env.apiPrefix,
+    ...(env.cookieDomain ? { domain: env.cookieDomain } : {}),
     ...(maxAge === undefined ? {} : { maxAge }),
   };
 }

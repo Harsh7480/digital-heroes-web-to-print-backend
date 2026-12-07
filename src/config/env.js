@@ -8,6 +8,11 @@ function bool(value, fallback = false) {
   return String(value).toLowerCase() === "true";
 }
 
+function optionalBool(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  return String(value).toLowerCase() === "true";
+}
+
 function int(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -35,6 +40,9 @@ const env = {
   jwtAccessSecret: process.env.JWT_ACCESS_SECRET || "development-only-access-secret",
   jwtAccessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m",
   refreshTokenDays: int(process.env.REFRESH_TOKEN_DAYS, 7),
+  cookieSecure: optionalBool(process.env.COOKIE_SECURE),
+  cookieSameSite: process.env.COOKIE_SAME_SITE || undefined,
+  cookieDomain: process.env.COOKIE_DOMAIN || undefined,
   passwordResetMinutes: int(process.env.PASSWORD_RESET_MINUTES, 60),
   taxType: process.env.TAX_TYPE || "GST",
   gstRate: float(process.env.GST_RATE, 0.18),

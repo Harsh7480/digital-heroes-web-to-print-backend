@@ -5,6 +5,7 @@ const { getPagination, buildMeta } = require("../../utils/pagination");
 const notificationService = require("../../services/notification.service");
 const ordersService = require("../orders/orders.service");
 const designsService = require("../designs/designs.service");
+const { ensureInvoice } = require("../../services/invoice.service");
 
 const PAID_STATUSES = ["paid", "in_production", "shipped", "delivered"];
 
@@ -52,8 +53,19 @@ async function getDashboard(userId) {
       [userId]
     ),
     query(
-      `SELECT id, order_number, status, production_stage, total, currency, created_at
-       FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5`,
+      `SELECT o.id, o.order_number, o.status, o.production_stage, o.total, o.currency, o.created_at,
+              COALESCE((
+                SELECT oi.product_name
+                FROM order_items oi
+                WHERE oi.order_id = o.id
+                ORDER BY oi.created_at ASC
+                LIMIT 1
+              ), 'Print order') AS first_product_name,
+              (SELECT COUNT(*)::int FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+       FROM orders o
+       WHERE o.user_id = $1
+       ORDER BY o.created_at DESC
+       LIMIT 5`,
       [userId]
     ),
     notificationService.unreadCount(userId),
@@ -113,6 +125,63 @@ async function listProofs(userId, params = {}) {
   };
 }
 
+async function listInvoices(userId, params = {}) {
+  const { page, limit, offset } = getPagination(params);
+
+  const missing = await query(
+    `SELECT o.id
+     FROM orders o
+     LEFT JOIN invoices i ON i.order_id = o.id
+     WHERE o.user_id = $1 AND i.id IS NULL`,
+    [userId]
+  );
+  for (const row of missing.rows) {
+    await ensureInvoice(row.id);
+  }
+
+  const [summaryResult, result] = await Promise.all([
+    query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COALESCE(SUM(i.amount) FILTER (WHERE i.status = 'paid'), 0)::numeric AS paid,
+         COALESCE(SUM(i.amount) FILTER (WHERE i.status = 'due'), 0)::numeric AS outstanding
+       FROM invoices i
+       JOIN orders o ON o.id = i.order_id
+       WHERE o.user_id = $1`,
+      [userId]
+    ),
+    query(
+      `SELECT i.*, o.order_number, o.status AS order_status, o.created_at AS order_created_at
+       FROM invoices i
+       JOIN orders o ON o.id = i.order_id
+       WHERE o.user_id = $1
+       ORDER BY i.issued_at DESC, i.created_at DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, limit, offset]
+    ),
+  ]);
+
+  const summary = summaryResult.rows[0];
+  const invoices = camelizeRows(result.rows).map((invoice) => ({
+    ...invoice,
+    amount: Number(invoice.amount),
+    gstAmount: Number(invoice.gstAmount),
+    gstRate: Number(invoice.gstRate),
+  }));
+
+  return {
+    invoices,
+    meta: {
+      ...buildMeta({ page, limit, total: summary.total }),
+      summary: {
+        total: summary.total,
+        paid: Number(summary.paid),
+        outstanding: Number(summary.outstanding),
+      },
+    },
+  };
+}
+
 async function listNotifications(userId, params = {}) {
   const notifications = await notificationService.listNotifications(userId, {
     unreadOnly: Boolean(params.unreadOnly),
@@ -138,6 +207,7 @@ module.exports = {
   listOrders,
   listDesigns,
   listProofs,
+  listInvoices,
   listNotifications,
   markNotificationRead,
   markAllNotificationsRead,

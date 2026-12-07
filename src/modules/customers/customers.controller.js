@@ -22,6 +22,11 @@ const proofs = asyncHandler(async (req, res) => {
   return sendSuccess(res, result.proofs, 200, result.meta);
 });
 
+const invoices = asyncHandler(async (req, res) => {
+  const result = await service.listInvoices(req.user.id, req.validatedQuery);
+  return sendSuccess(res, result.invoices, 200, result.meta);
+});
+
 const notifications = asyncHandler(async (req, res) => {
   const result = await service.listNotifications(req.user.id, req.validatedQuery);
   return sendSuccess(res, result.notifications, 200, { unread: result.unread });
@@ -42,6 +47,7 @@ module.exports = {
   orders,
   designs,
   proofs,
+  invoices,
   notifications,
   readNotification,
   readAllNotifications,

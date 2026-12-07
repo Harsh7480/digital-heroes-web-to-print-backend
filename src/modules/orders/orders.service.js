@@ -120,6 +120,7 @@ function itemConfiguration(item) {
 
 async function createOrder(userId, payload, role = "customer", req = null) {
   const paymentMethod = payload.paymentMethod || "cod";
+  const paymentProvider = paymentMethod === "online" ? "online" : "cod";
   const orderId = await withTransaction(async (client) => {
     const lines = [];
     let subtotal = 0;
@@ -178,6 +179,17 @@ async function createOrder(userId, payload, role = "customer", req = null) {
       total += pricing.total;
     }
 
+    if (payload.expectedTotal !== undefined) {
+      const expectedTotal = roundMoney(payload.expectedTotal);
+      const currentTotal = roundMoney(total);
+      if (expectedTotal !== currentTotal) {
+        throw ApiError.conflict("Cart prices changed. Review your cart and try again.", {
+          expectedTotal,
+          currentTotal,
+        });
+      }
+    }
+
     const orderNumber = await nextOrderNumber(client);
     const orderResult = await client.query(
       `INSERT INTO orders (
@@ -210,7 +222,7 @@ async function createOrder(userId, payload, role = "customer", req = null) {
       [
         order.id,
         userId,
-        paymentMethod,
+        paymentProvider,
         order.total,
         order.gst,
         order.tax_type,
@@ -258,18 +270,22 @@ async function createOrder(userId, payload, role = "customer", req = null) {
 
     await ensureJob(order.id, client, { stage: "quote" });
 
+    const paymentGuidance =
+      paymentMethod === "online"
+        ? "Complete payment to confirm your order."
+        : "Payment is due on delivery.";
     await client.query(
       `INSERT INTO notifications (user_id, title, body, type, data)
        VALUES ($1, 'Order received', $2, 'order', $3)`,
-      [userId, `Order ${order.order_number} has been created. Payment is due on delivery.`, { orderId: order.id }]
+      [userId, `Order ${order.order_number} has been created. ${paymentGuidance}`, { orderId: order.id }]
     );
     await client.query(
       `INSERT INTO notifications (user_id, title, body, type, data)
        SELECT id, $1, $2, 'order', $3 FROM users
        WHERE role = ANY($4::text[]) AND status = 'active'`,
       [
-        `New COD order ${order.order_number}`,
-        `A new order worth ${order.currency} ${order.total} is waiting for processing.`,
+        `New ${paymentMethod === "online" ? "online" : "COD"} order ${order.order_number}`,
+        `A new order worth ${order.currency} ${order.total} is waiting for ${paymentMethod === "online" ? "payment" : "processing"}.`,
         { orderId: order.id },
         ["admin", "staff"],
       ]

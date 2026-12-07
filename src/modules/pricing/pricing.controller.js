@@ -8,6 +8,11 @@ const calculate = asyncHandler(async (req, res) => {
   return sendSuccess(res, result);
 });
 
+const cart = asyncHandler(async (req, res) => {
+  const result = await service.calculateCartQuote(req.body.items);
+  return sendSuccess(res, result);
+});
+
 const rules = asyncHandler(async (req, res) => {
   const result = await service.getPricingRules(req.validatedParams.productId);
   return sendSuccess(res, result);
@@ -63,6 +68,7 @@ const adminDeleteRule = asyncHandler(async (req, res) => {
 
 module.exports = {
   calculate,
+  cart,
   rules,
   discounts,
   adminListRules,

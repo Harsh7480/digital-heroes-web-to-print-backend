@@ -153,8 +153,8 @@ async function removeUpload(id, userId, role) {
        (SELECT COUNT(*)::int FROM proofs WHERE file_upload_id = $1) AS proofs,
        (SELECT COUNT(*)::int FROM order_items WHERE upload_id = $1) AS order_items,
        (SELECT COUNT(*)::int FROM variable_data_jobs WHERE original_upload_id = $1) AS variable_jobs,
-       (SELECT COUNT(*)::int FROM products WHERE metadata->>'imageUploadId' = $1) AS product_images`,
-    [id]
+       (SELECT COUNT(*)::int FROM products WHERE metadata->>'imageUploadId' = $2) AS product_images`,
+    [id, String(id)]
   );
 
   const refs = references.rows[0];

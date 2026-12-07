@@ -4,6 +4,22 @@ const env = require("../../config/env");
 const ApiError = require("../../utils/ApiError");
 const service = require("./payments.service");
 
+const config = asyncHandler(async (req, res) => {
+  const stripeConfigured = Boolean(env.stripeSecretKey);
+  return sendSuccess(res, {
+    onlineEnabled: env.onlinePaymentsEnabled,
+    stripeConfigured,
+    mockAvailable: !env.isProduction && !stripeConfigured,
+    provider: !env.onlinePaymentsEnabled
+      ? null
+      : stripeConfigured
+        ? "stripe"
+        : env.isProduction
+          ? null
+          : "mock",
+  });
+});
+
 const createCheckout = asyncHandler(async (req, res) => {
   const result = await service.createCheckout(req.body.orderId, req.user.id, req.user.role);
   return sendCreated(res, result, { message: result.mock ? "Mock checkout created" : "Checkout session created" });
@@ -34,6 +50,7 @@ const mockComplete = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  config,
   createCheckout,
   getPayment,
   getReceipt,

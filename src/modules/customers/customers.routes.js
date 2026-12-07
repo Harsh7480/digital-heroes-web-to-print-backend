@@ -10,6 +10,7 @@ const {
   addressIdParamsSchema,
 } = require("./addresses.validation");
 const {
+  paginationQuerySchema,
   listProofsQuerySchema,
   listNotificationsQuerySchema,
   notificationIdParamsSchema,
@@ -40,6 +41,7 @@ router.get("/dashboard", controller.dashboard);
 router.get("/orders", validate(listOrdersQuerySchema, "query"), controller.orders);
 router.get("/designs", validate(listDesignsQuerySchema, "query"), controller.designs);
 router.get("/proofs", validate(listProofsQuerySchema, "query"), controller.proofs);
+router.get("/invoices", validate(paginationQuerySchema, "query"), controller.invoices);
 router.get("/notifications", validate(listNotificationsQuerySchema, "query"), controller.notifications);
 router.post("/notifications/read-all", controller.readAllNotifications);
 router.patch("/notifications/:id/read", validate(notificationIdParamsSchema, "params"), controller.readNotification);

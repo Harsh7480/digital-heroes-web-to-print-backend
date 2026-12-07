@@ -15,6 +15,32 @@ const calculateSchema = z.object({
   configuration: z.record(z.any()).optional(),
 });
 
+const cartQuoteItemSchema = z
+  .object({
+    key: z.string().trim().min(1).max(200).optional(),
+    productId: z.string().uuid().optional(),
+    productSlug: z.string().trim().min(1).optional(),
+    quantity: z.coerce.number().int().positive(),
+    width: z.coerce.number().positive().optional(),
+    height: z.coerce.number().positive().optional(),
+    unit: z.enum(["mm", "cm", "m", "in", "pt", "px"]).optional(),
+    size: z.string().trim().optional(),
+    material: z.string().trim().optional(),
+    stock: z.string().trim().optional(),
+    finish: z.string().trim().optional(),
+    turnaround: z.string().trim().optional(),
+    orientation: z.string().trim().optional(),
+    configuration: z.record(z.any()).optional(),
+  })
+  .refine((value) => value.productId || value.productSlug, {
+    message: "Each cart item needs a productId or productSlug",
+    path: ["productId"],
+  });
+
+const cartQuoteSchema = z.object({
+  items: z.array(cartQuoteItemSchema).min(1, "At least one cart item is required").max(100),
+});
+
 const productIdParamsSchema = z.object({
   productId: z.string().uuid(),
 });
@@ -48,6 +74,7 @@ const listRulesQuerySchema = z.object({
 
 module.exports = {
   calculateSchema,
+  cartQuoteSchema,
   productIdParamsSchema,
   ruleParamsSchema,
   ruleInputSchema,

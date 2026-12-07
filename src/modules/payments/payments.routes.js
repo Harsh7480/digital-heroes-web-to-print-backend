@@ -6,6 +6,7 @@ const { createCheckoutSchema, orderIdParamsSchema, mockCompleteQuerySchema } = r
 
 const router = express.Router();
 
+router.get("/config", authenticate, controller.config);
 router.get(
   "/mock-complete",
   authenticate,

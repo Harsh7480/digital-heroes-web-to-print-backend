@@ -17,6 +17,7 @@ const UPLOAD_B = "00000000-0000-4000-8000-000000000402";
 const MISASSOCIATED_UPLOAD = "00000000-0000-4000-8000-000000000403";
 const TRAVERSAL_UPLOAD = "00000000-0000-4000-8000-000000000404";
 const GENERATED_UPLOAD = "00000000-0000-4000-8000-000000000405";
+const DELETABLE_UPLOAD = "00000000-0000-4000-8000-000000000406";
 const PROOF_A = "00000000-0000-4000-8000-000000000501";
 const PROOF_B = "00000000-0000-4000-8000-000000000502";
 const MISASSOCIATED_PROOF = "00000000-0000-4000-8000-000000000503";
@@ -88,6 +89,7 @@ const uploadRows = new Map([
       storage_path: `${CUSTOMER_A}/artwork/../../private.pdf`,
     }),
   ],
+  [DELETABLE_UPLOAD, makeUpload(DELETABLE_UPLOAD, CUSTOMER_A)],
 ]);
 
 const designs = new Map([
@@ -571,6 +573,21 @@ async function main() {
     assert.match(ownDownload.headers.location, /^https:\/\/storage\.example\.test\/signed\//);
     assert.equal(storageCalls.signedUrl, 1);
 
+    // Deleting an unreferenced upload keeps the UUID lookup parameter typed and checks product metadata as text.
+    const deleteCallsBefore = storageCalls.delete;
+    const ownDelete = await request(server, "DELETE", `/api/v1/uploads/${DELETABLE_UPLOAD}`, {
+      token: tokens.customerA,
+    });
+    assert.equal(ownDelete.status, 200, ownDelete.body);
+    assert.equal(storageCalls.delete, deleteCallsBefore + 1);
+    const deleteReferenceQuery = [...databaseCalls]
+      .reverse()
+      .find(({ sql }) => /product_images/i.test(sql));
+    assert.ok(deleteReferenceQuery, "upload deletion must check product metadata references");
+    assert.equal(deleteReferenceQuery.params[0], DELETABLE_UPLOAD);
+    assert.equal(deleteReferenceQuery.params[1], DELETABLE_UPLOAD);
+    assert.equal(typeof deleteReferenceQuery.params[1], "string");
+
     // Existing staff/admin permissions for direct upload access and global listing are retained.
     for (const roleToken of [tokens.staff, tokens.admin]) {
       const internalInfo = await request(server, "GET", `/api/v1/uploads/${UPLOAD_B}`, {
@@ -760,11 +777,12 @@ async function main() {
     );
     assert.equal(traversalDownload.status, 404);
     assert.equal(storageCalls.absolutePath, absolutePathCallsBeforeTraversal);
+    const deleteCallsBeforeTraversal = storageCalls.delete;
     const traversalDelete = await request(server, "DELETE", `/api/v1/uploads/${TRAVERSAL_UPLOAD}`, {
       token: tokens.customerA,
     });
     assert.equal(traversalDelete.status, 404);
-    assert.equal(storageCalls.delete, 0);
+    assert.equal(storageCalls.delete, deleteCallsBeforeTraversal);
 
     console.log(
       "upload-ownership-http-test passed: auth; owner-only metadata/download/delete/history; customer listing isolation; admin/staff permissions; design/order ownership; successful upload/download/order attachment; UUID and storage traversal guards."

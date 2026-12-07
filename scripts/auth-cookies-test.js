@@ -10,8 +10,16 @@ const {
   clearAuthCookies,
 } = require("../src/utils/auth-cookies");
 
-function verifyCookieOptions(isProduction, expectedSameSite, expectedSecure) {
+function verifyCookieOptions(
+  isProduction,
+  expectedSameSite,
+  expectedSecure,
+  overrides = {}
+) {
   env.isProduction = isProduction;
+  env.cookieSecure = overrides.secure;
+  env.cookieSameSite = overrides.sameSite;
+  env.cookieDomain = overrides.domain;
   const setCookies = [];
   const clearedCookies = [];
   const response = {
@@ -33,16 +41,25 @@ function verifyCookieOptions(isProduction, expectedSameSite, expectedSecure) {
     assert.equal(options.secure, expectedSecure);
     assert.equal(options.sameSite, expectedSameSite);
     assert.equal(options.path, env.apiPrefix);
+    assert.equal(options.domain, overrides.domain);
   }
   for (const [, options] of clearedCookies) {
     assert.equal(options.httpOnly, true);
     assert.equal(options.secure, expectedSecure);
     assert.equal(options.sameSite, expectedSameSite);
     assert.equal(options.path, env.apiPrefix);
+    assert.equal(options.domain, overrides.domain);
   }
 }
 
 verifyCookieOptions(false, "lax", false);
 verifyCookieOptions(true, "none", true);
+verifyCookieOptions(true, "strict", false, {
+  secure: false,
+  sameSite: "strict",
+  domain: ".digitalheroes.test",
+});
 
-console.log("Auth cookie tests passed: local and cross-site production cookie attributes.");
+console.log(
+  "Auth cookie tests passed: local, cross-site production, and explicit override cookie attributes."
+);

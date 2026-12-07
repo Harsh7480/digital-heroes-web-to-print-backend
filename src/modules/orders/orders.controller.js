@@ -1,24 +1,36 @@
 const asyncHandler = require("../../utils/asyncHandler");
 const { sendSuccess, sendCreated } = require("../../utils/response");
 const { logAudit } = require("../../services/audit.service");
+const idempotency = require("../../services/idempotency.service");
 const service = require("./orders.service");
 
 const create = asyncHandler(async (req, res) => {
-  const order = await service.createOrder(req.user.id, req.body, req.user.role, req);
-  await logAudit({
-    actorId: req.user.id,
-    action: "order.created",
-    entityType: "order",
-    entityId: order.id,
-    metadata: {
-      orderNumber: order.orderNumber,
-      total: order.total,
-      itemCount: order.items.length,
-      paymentMethod: order.payment?.provider || "cod",
-    },
-    req,
+  const key = idempotency.validateKey(req.get("Idempotency-Key"));
+  const { value: order, replayed } = await idempotency.run(
+    key ? `${req.user.id}:${key}` : null,
+    () => service.createOrder(req.user.id, req.body, req.user.role, req)
+  );
+
+  if (!replayed) {
+    await logAudit({
+      actorId: req.user.id,
+      action: "order.created",
+      entityType: "order",
+      entityId: order.id,
+      metadata: {
+        orderNumber: order.orderNumber,
+        total: order.total,
+        itemCount: order.items.length,
+        paymentMethod: order.payment?.provider || "cod",
+      },
+      req,
+    });
+  }
+
+  return sendCreated(res, order, {
+    message: replayed ? "Order already created" : "Order created",
+    replayed,
   });
-  return sendCreated(res, order, { message: "Order created" });
 });
 
 const list = asyncHandler(async (req, res) => {

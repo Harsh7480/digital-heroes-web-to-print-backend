@@ -24,11 +24,12 @@ const orderItemSchema = z
   });
 
 const createOrderSchema = z.object({
-  items: z.array(orderItemSchema).min(1, "At least one order item is required"),
+  items: z.array(orderItemSchema).min(1, "At least one order item is required").max(100),
   shippingAddress: z.record(z.any()).optional(),
   billingAddress: z.record(z.any()).optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
-  paymentMethod: z.enum(["cod"]).default("cod"),
+  paymentMethod: z.enum(["cod", "online"]).default("cod"),
+  expectedTotal: z.coerce.number().min(0).optional(),
 });
 
 const orderIdParamsSchema = z.object({
