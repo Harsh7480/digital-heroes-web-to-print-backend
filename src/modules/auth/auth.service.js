@@ -36,12 +36,32 @@ async function register(payload, req) {
   if (existing.rows[0]) throw ApiError.conflict("An account with this email already exists");
 
   const passwordHash = await hashPassword(payload.password);
-  const result = await query(
-    `INSERT INTO users (email, password_hash, name, company, phone, role)
-     VALUES ($1, $2, $3, $4, $5, 'customer')
-     RETURNING ${USER_COLUMNS}`,
-    [payload.email, passwordHash, payload.name, payload.company || null, payload.phone || null]
-  );
+  let result;
+  try {
+    result = await withTransaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        `customer-phone:${payload.phone}`,
+      ]);
+      const existingPhone = await client.query("SELECT id FROM users WHERE phone = $1", [
+        payload.phone,
+      ]);
+      if (existingPhone.rows[0]) {
+        throw ApiError.conflict("An account with this phone number already exists");
+      }
+
+      return client.query(
+        `INSERT INTO users (email, password_hash, name, company, phone, role)
+         VALUES ($1, $2, $3, $4, $5, 'customer')
+         RETURNING ${USER_COLUMNS}`,
+        [payload.email, passwordHash, payload.name, payload.company || null, payload.phone || null]
+      );
+    });
+  } catch (error) {
+    if (error.code === "23505") {
+      throw ApiError.conflict("An account with this email or phone already exists");
+    }
+    throw error;
+  }
 
   const user = result.rows[0];
   const tokens = await issueTokens(user, req);
@@ -230,15 +250,12 @@ async function updateProfile(userId, payload, req) {
   const values = [];
   let parameterIndex = 1;
 
-  if (payload.email) {
-    const existing = await query("SELECT id FROM users WHERE email = $1 AND id <> $2", [payload.email, userId]);
-    if (existing.rows[0]) throw ApiError.conflict("That email is already in use");
-  }
-
   const allowed = ["name", "email", "company", "phone", "avatar_color"];
   const source = { ...payload };
   if (source.avatarColor) source.avatar_color = source.avatarColor;
   delete source.avatarColor;
+
+  if (source.phone === "") source.phone = null;
 
   for (const key of allowed) {
     if (source[key] !== undefined) {
@@ -255,12 +272,33 @@ async function updateProfile(userId, payload, req) {
   if (!fields.length) throw ApiError.badRequest("No valid profile fields were provided");
 
   values.push(userId);
-  const result = await query(
-    `UPDATE users SET ${fields.join(", ")}, updated_at = NOW()
-     WHERE id = $${parameterIndex}
-     RETURNING ${USER_COLUMNS}`,
-    values
-  );
+  const result = await withTransaction(async (client) => {
+    if (source.email) {
+      const existing = await client.query(
+        "SELECT id FROM users WHERE email = $1 AND id <> $2",
+        [source.email, userId]
+      );
+      if (existing.rows[0]) throw ApiError.conflict("That email is already in use");
+    }
+
+    if (source.phone) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+        `customer-phone:${source.phone}`,
+      ]);
+      const existing = await client.query(
+        "SELECT id FROM users WHERE phone = $1 AND id <> $2",
+        [source.phone, userId]
+      );
+      if (existing.rows[0]) throw ApiError.conflict("That phone number is already in use");
+    }
+
+    return client.query(
+      `UPDATE users SET ${fields.join(", ")}, updated_at = NOW()
+       WHERE id = $${parameterIndex}
+       RETURNING ${USER_COLUMNS}`,
+      values
+    );
+  });
 
   if (!result.rows[0]) throw ApiError.notFound("User not found");
 
@@ -276,6 +314,49 @@ async function updateProfile(userId, payload, req) {
   return serializeUser(result.rows[0]);
 }
 
+async function changePassword(userId, payload, req) {
+  const user = await withTransaction(async (client) => {
+    const result = await client.query(
+      "SELECT password_hash FROM users WHERE id = $1 FOR UPDATE",
+      [userId]
+    );
+    const currentUser = result.rows[0];
+    if (!currentUser) throw ApiError.notFound("User not found");
+
+    const currentPasswordValid = await comparePassword(
+      payload.currentPassword,
+      currentUser.password_hash
+    );
+    if (!currentPasswordValid) {
+      throw ApiError.badRequest("Current password is incorrect");
+    }
+
+    const passwordHash = await hashPassword(payload.newPassword);
+    const updated = await client.query(
+      `UPDATE users SET password_hash = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING ${USER_COLUMNS}`,
+      [passwordHash, userId]
+    );
+    await client.query(
+      "UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+      [userId]
+    );
+    return updated.rows[0];
+  });
+
+  const tokens = await issueTokens(user, req);
+  await logAudit({
+    actorId: userId,
+    action: "auth.change_password",
+    entityType: "user",
+    entityId: userId,
+    req,
+  });
+
+  return { user: serializeUser(user), tokens };
+}
+
 module.exports = {
   register,
   login,
@@ -285,6 +366,7 @@ module.exports = {
   resetPassword,
   getMe,
   updateProfile,
+  changePassword,
   issueTokens,
   USER_COLUMNS,
 };

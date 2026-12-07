@@ -52,7 +52,7 @@ database.query = async (sql, params = []) => {
       return {
         rows: [{
           storage_provider: "supabase",
-          storage_path: "uploads/admin/image/product.png",
+          storage_path: `uploads/${adminId}/image/product.png`,
           original_name: "product.png",
           file_name: "product.png",
           mime_type: "image/png",
@@ -69,7 +69,7 @@ database.query = async (sql, params = []) => {
         kind: "image",
         deleted_at: null,
         storage_provider: "supabase",
-        storage_path: "uploads/admin/image/product.png",
+        storage_path: `uploads/${adminId}/image/product.png`,
         original_name: "product.png",
         file_name: "product.png",
         mime_type: "image/png",

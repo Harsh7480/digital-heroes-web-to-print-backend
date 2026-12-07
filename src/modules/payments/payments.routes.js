@@ -8,14 +8,13 @@ const router = express.Router();
 
 router.get(
   "/mock-complete",
+  authenticate,
   validate(mockCompleteQuerySchema, "query"),
   controller.mockComplete
 );
 
-router.use(authenticate);
-
-router.post("/create-checkout", validate(createCheckoutSchema), controller.createCheckout);
-router.get("/:orderId/receipt", validate(orderIdParamsSchema, "params"), controller.getReceipt);
-router.get("/:orderId", validate(orderIdParamsSchema, "params"), controller.getPayment);
+router.post("/create-checkout", authenticate, validate(createCheckoutSchema), controller.createCheckout);
+router.get("/:orderId/receipt", authenticate, validate(orderIdParamsSchema, "params"), controller.getReceipt);
+router.get("/:orderId", authenticate, validate(orderIdParamsSchema, "params"), controller.getPayment);
 
 module.exports = router;

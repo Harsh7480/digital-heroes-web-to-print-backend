@@ -10,6 +10,7 @@ const {
   forgotPasswordSchema,
   resetPasswordSchema,
   updateProfileSchema,
+  changePasswordSchema,
 } = require("./auth.validation");
 
 const router = express.Router();
@@ -23,5 +24,12 @@ router.post("/forgot-password", authLimiter, validate(forgotPasswordSchema), con
 router.post("/reset-password", authLimiter, validate(resetPasswordSchema), controller.resetPassword);
 router.get("/me", authenticate, controller.me);
 router.patch("/profile", authenticate, validate(updateProfileSchema), controller.updateProfile);
+router.post(
+  "/change-password",
+  authLimiter,
+  authenticate,
+  validate(changePasswordSchema),
+  controller.changePassword
+);
 
 module.exports = router;

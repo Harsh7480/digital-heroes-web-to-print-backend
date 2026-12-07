@@ -84,25 +84,22 @@ async function resolveProductId(item, client) {
 async function assertOwnedReferences(item, userId, role, client) {
   if (item.designId) {
     const design = await client.query(
-      "SELECT id FROM designs WHERE id = $1 AND deleted_at IS NULL",
-      [item.designId]
+      role === "admin"
+        ? "SELECT id FROM designs WHERE id = $1 AND deleted_at IS NULL"
+        : "SELECT id FROM designs WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      role === "admin" ? [item.designId] : [item.designId, userId]
     );
     if (!design.rows[0]) throw ApiError.unprocessable("Design not found");
-    if (role !== "admin") {
-      const owner = await client.query("SELECT user_id FROM designs WHERE id = $1", [item.designId]);
-      if (owner.rows[0].user_id !== userId) throw ApiError.forbidden("Design does not belong to you");
-    }
   }
 
   if (item.uploadId) {
     const upload = await client.query(
-      "SELECT id, user_id, kind, review_status FROM uploads WHERE id = $1 AND deleted_at IS NULL",
-      [item.uploadId]
+      role === "admin"
+        ? "SELECT id, user_id, kind, review_status FROM uploads WHERE id = $1 AND deleted_at IS NULL"
+        : "SELECT id, user_id, kind, review_status FROM uploads WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      role === "admin" ? [item.uploadId] : [item.uploadId, userId]
     );
     if (!upload.rows[0]) throw ApiError.unprocessable("Upload not found");
-    if (role !== "admin" && upload.rows[0].user_id !== userId) {
-      throw ApiError.forbidden("Upload does not belong to you");
-    }
     if (upload.rows[0].kind !== "artwork") {
       throw ApiError.unprocessable("Only artwork uploads can be attached to an order");
     }

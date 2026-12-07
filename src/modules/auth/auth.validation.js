@@ -34,10 +34,27 @@ const updateProfileSchema = z
     name: z.string().trim().min(2).max(120).optional(),
     email: email.optional(),
     company: z.string().trim().max(160).nullable().optional(),
-    phone: z.string().trim().max(40).nullable().optional(),
+    phone: z
+      .string()
+      .trim()
+      .max(40)
+      .refine((value) => value.length === 0 || value.length >= 7, "Enter a valid phone number")
+      .transform((value) => value || null)
+      .nullable()
+      .optional(),
     avatarColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, "Use a hex colour such as #4f46e5").optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "Provide at least one field to update" });
+
+const changePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Enter your current password").max(72),
+    newPassword: password,
+  })
+  .refine((value) => value.currentPassword !== value.newPassword, {
+    path: ["newPassword"],
+    message: "Choose a password different from your current password",
+  });
 
 module.exports = {
   registerSchema,
@@ -46,4 +63,5 @@ module.exports = {
   forgotPasswordSchema,
   resetPasswordSchema,
   updateProfileSchema,
+  changePasswordSchema,
 };

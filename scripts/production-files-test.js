@@ -35,7 +35,7 @@ const uploads = {
     mime_type: "image/png",
     size_bytes: 20,
     storage_provider: "local",
-    storage_path: "customer/artwork.png",
+    storage_path: `${orderOwnerId}/artwork/customer-artwork.png`,
   },
   [proofUploadId]: {
     id: proofUploadId,
@@ -46,7 +46,7 @@ const uploads = {
     mime_type: "application/pdf",
     size_bytes: 30,
     storage_provider: "local",
-    storage_path: "customer/proof.pdf",
+    storage_path: `${orderOwnerId}/proof/customer-proof.pdf`,
   },
 };
 
@@ -184,10 +184,10 @@ async function main() {
 
   const customerArtwork = await uploadService.getDownload(artworkUploadId, orderOwnerId, "customer");
   assert.equal(customerArtwork.upload.kind, "artwork");
-  assert.equal(customerArtwork.absolutePath, "uploads/customer/artwork.png");
+  assert.equal(customerArtwork.absolutePath, `uploads/${orderOwnerId}/artwork/customer-artwork.png`);
   const customerProof = await uploadService.getDownload(proofUploadId, orderOwnerId, "customer");
   assert.equal(customerProof.upload.kind, "proof");
-  assert.equal(customerProof.absolutePath, "uploads/customer/proof.pdf");
+  assert.equal(customerProof.absolutePath, `uploads/${orderOwnerId}/proof/customer-proof.pdf`);
 
   productionFile.status = "ready";
   const app = require("../src/app");

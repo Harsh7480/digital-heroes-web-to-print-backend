@@ -414,7 +414,7 @@ async function handleWebhook(rawBody, signature) {
   return { received: true, type: event.type };
 }
 
-async function completeMockPayment(sessionId) {
+async function completeMockPayment(sessionId, userId, role) {
   if (env.isProduction || isConfigured()) {
     throw ApiError.notFound("Mock checkout is not available");
   }
@@ -422,8 +422,21 @@ async function completeMockPayment(sessionId) {
   const result = await query("SELECT * FROM payments WHERE provider_session_id = $1", [sessionId]);
   const payment = result.rows[0];
   if (!payment) throw ApiError.notFound("Mock payment session not found");
+  if (payment.provider !== "mock") {
+    throw ApiError.conflict("This checkout session is not a mock session");
+  }
 
   const order = await ordersService.loadOrder(payment.order_id);
+  if (!ordersService.canAccessOrder(order, userId, role)) {
+    throw ApiError.forbidden("You cannot complete this payment");
+  }
+  if (order.status !== "pending_payment") {
+    throw ApiError.conflict(`Mock checkout is not available when order status is ${order.status}`);
+  }
+  if (payment.status !== "pending") {
+    throw ApiError.conflict("This mock payment is not pending");
+  }
+
   const paid = await markOrderPaid(order.id, {
     providerSessionId: sessionId,
     amount: payment.amount,

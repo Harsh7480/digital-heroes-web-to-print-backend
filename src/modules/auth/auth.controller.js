@@ -72,6 +72,13 @@ const updateProfile = asyncHandler(async (req, res) => {
   return sendSuccess(res, user, 200, { message: "Profile updated" });
 });
 
+const changePassword = asyncHandler(async (req, res) => {
+  const result = await authService.changePassword(req.user.id, req.body, req);
+  const { tokens, publicResult } = removeTokens(result);
+  setAuthCookies(res, tokens);
+  return sendSuccess(res, publicResult, 200, { message: "Password updated" });
+});
+
 module.exports = {
   register,
   login,
@@ -82,4 +89,5 @@ module.exports = {
   resetPassword,
   me,
   updateProfile,
+  changePassword,
 };

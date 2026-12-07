@@ -36,12 +36,52 @@ async function loadOrder(orderId, userId, role, client = null) {
 }
 
 async function loadProof(proofId, userId, role) {
-  const result = await query(`SELECT ${PROOF_SELECT} FROM proofs pr JOIN uploads u ON u.id = pr.file_upload_id WHERE pr.id = $1`, [
-    proofId,
-  ]);
+  const isAdmin = role === "admin";
+  const result = await query(
+    isAdmin
+      ? `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.id = $1`
+      : `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         JOIN orders o ON o.id = pr.order_id
+         WHERE pr.id = $1
+           AND pr.user_id = $2
+           AND u.user_id = $2
+           AND o.user_id = $2
+           AND (pr.design_id IS NULL OR EXISTS (
+             SELECT 1 FROM designs d WHERE d.id = pr.design_id AND d.user_id = $2
+           ))`,
+    isAdmin ? [proofId] : [proofId, userId]
+  );
   const proof = result.rows[0];
   if (!proof) throw ApiError.notFound("Proof not found");
-  if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot access this proof");
+  return proof;
+}
+
+async function loadProofForUpdate(proofId, userId, role, client) {
+  const isAdmin = role === "admin";
+  const result = await client.query(
+    isAdmin
+      ? "SELECT * FROM proofs WHERE id = $1 FOR UPDATE"
+      : `SELECT pr.*
+         FROM proofs pr
+         JOIN orders o ON o.id = pr.order_id
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.id = $1
+           AND pr.user_id = $2
+           AND o.user_id = $2
+           AND u.user_id = $2
+           AND (pr.design_id IS NULL OR EXISTS (
+             SELECT 1 FROM designs d WHERE d.id = pr.design_id AND d.user_id = $2
+           ))
+         FOR UPDATE OF pr`,
+    isAdmin ? [proofId] : [proofId, userId]
+  );
+  const proof = result.rows[0];
+  if (!proof) throw ApiError.notFound("Proof not found");
   return proof;
 }
 
@@ -60,15 +100,24 @@ async function submitProof(userId, role, payload, req) {
       if (!item.rows[0]) throw ApiError.unprocessable("Order item does not belong to this order");
     }
 
+    if (payload.designId) {
+      const designResult = await client.query(
+        role === "admin"
+          ? "SELECT id FROM designs WHERE id = $1 AND deleted_at IS NULL"
+          : "SELECT id FROM designs WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        role === "admin" ? [payload.designId] : [payload.designId, order.user_id]
+      );
+      if (!designResult.rows[0]) throw ApiError.unprocessable("Design not found");
+    }
+
     const uploadResult = await client.query(
-      "SELECT * FROM uploads WHERE id = $1 AND deleted_at IS NULL",
-      [payload.fileUploadId]
+      role === "admin"
+        ? "SELECT * FROM uploads WHERE id = $1 AND deleted_at IS NULL"
+        : "SELECT * FROM uploads WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+      role === "admin" ? [payload.fileUploadId] : [payload.fileUploadId, order.user_id]
     );
     const upload = uploadResult.rows[0];
     if (!upload) throw ApiError.unprocessable("Proof file upload not found");
-    if (role !== "admin" && upload.user_id !== userId) {
-      throw ApiError.forbidden("Proof file does not belong to you");
-    }
 
     const versionResult = await client.query(
       "SELECT COALESCE(MAX(version), 0) + 1 AS version FROM proofs WHERE order_id = $1",
@@ -128,12 +177,23 @@ async function submitProof(userId, role, payload, req) {
 async function listByOrder(orderId, userId, role) {
   await loadOrder(orderId, userId, role);
   const result = await query(
-    `SELECT ${PROOF_SELECT}
-     FROM proofs pr
-     JOIN uploads u ON u.id = pr.file_upload_id
-     WHERE pr.order_id = $1
-     ORDER BY pr.version DESC`,
-    [orderId]
+    role === "admin"
+      ? `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.order_id = $1
+         ORDER BY pr.version DESC`
+      : `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.order_id = $1
+           AND pr.user_id = $2
+           AND u.user_id = $2
+           AND (pr.design_id IS NULL OR EXISTS (
+             SELECT 1 FROM designs d WHERE d.id = pr.design_id AND d.user_id = $2
+           ))
+         ORDER BY pr.version DESC`,
+    role === "admin" ? [orderId] : [orderId, userId]
   );
   return camelizeRows(result.rows).map((proof) => {
     proof.file = {
@@ -203,10 +263,7 @@ async function getProof(proofId, userId, role) {
 
 async function approveProof(proofId, userId, role, payload, req) {
   return withTransaction(async (client) => {
-    const proofResult = await client.query("SELECT * FROM proofs WHERE id = $1 FOR UPDATE", [proofId]);
-    const proof = proofResult.rows[0];
-    if (!proof) throw ApiError.notFound("Proof not found");
-    if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot approve this proof");
+    const proof = await loadProofForUpdate(proofId, userId, role, client);
     if (proof.status !== "awaiting_approval") {
       throw ApiError.conflict(`Proof cannot be approved from status ${proof.status}`);
     }
@@ -253,10 +310,7 @@ async function approveProof(proofId, userId, role, payload, req) {
 
 async function requestChanges(proofId, userId, role, payload, req) {
   return withTransaction(async (client) => {
-    const proofResult = await client.query("SELECT * FROM proofs WHERE id = $1 FOR UPDATE", [proofId]);
-    const proof = proofResult.rows[0];
-    if (!proof) throw ApiError.notFound("Proof not found");
-    if (proof.user_id !== userId && role !== "admin") throw ApiError.forbidden("You cannot update this proof");
+    const proof = await loadProofForUpdate(proofId, userId, role, client);
     if (!["awaiting_approval", "approved"].includes(proof.status)) {
       throw ApiError.conflict(`Changes cannot be requested from status ${proof.status}`);
     }
@@ -303,14 +357,29 @@ async function requestChanges(proofId, userId, role, payload, req) {
 async function getVersions(proofId, userId, role) {
   const proof = await loadProof(proofId, userId, role);
   const result = await query(
-    `SELECT ${PROOF_SELECT}
-     FROM proofs pr
-     JOIN uploads u ON u.id = pr.file_upload_id
-     WHERE pr.order_id = $1
-       AND pr.design_id IS NOT DISTINCT FROM $2
-       AND pr.order_item_id IS NOT DISTINCT FROM $3
-     ORDER BY pr.version DESC`,
-    [proof.order_id, proof.design_id, proof.order_item_id]
+    role === "admin"
+      ? `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.order_id = $1
+           AND pr.design_id IS NOT DISTINCT FROM $2
+           AND pr.order_item_id IS NOT DISTINCT FROM $3
+         ORDER BY pr.version DESC`
+      : `SELECT ${PROOF_SELECT}
+         FROM proofs pr
+         JOIN uploads u ON u.id = pr.file_upload_id AND u.deleted_at IS NULL
+         WHERE pr.order_id = $1
+           AND pr.design_id IS NOT DISTINCT FROM $2
+           AND pr.order_item_id IS NOT DISTINCT FROM $3
+           AND pr.user_id = $4
+           AND u.user_id = $4
+           AND (pr.design_id IS NULL OR EXISTS (
+             SELECT 1 FROM designs d WHERE d.id = pr.design_id AND d.user_id = $4
+           ))
+         ORDER BY pr.version DESC`,
+    role === "admin"
+      ? [proof.order_id, proof.design_id, proof.order_item_id]
+      : [proof.order_id, proof.design_id, proof.order_item_id, userId]
   );
   return result.rows.map(serializeProof);
 }

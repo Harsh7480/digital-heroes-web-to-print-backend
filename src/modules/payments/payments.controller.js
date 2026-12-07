@@ -28,7 +28,8 @@ const webhook = asyncHandler(async (req, res) => {
 
 const mockComplete = asyncHandler(async (req, res) => {
   if (env.isProduction) throw ApiError.notFound("Mock checkout is not available");
-  await service.completeMockPayment(req.validatedQuery.session_id);
+  if (env.stripeSecretKey) throw ApiError.notFound("Mock checkout is not available");
+  await service.completeMockPayment(req.validatedQuery.session_id, req.user.id, req.user.role);
   return res.redirect(env.stripeSuccessUrl);
 });
 

@@ -6,6 +6,7 @@ const { validateUploadFile } = require("../../utils/file-signature");
 const { createChecksum, randomFileId } = require("../../utils/token");
 const { camelizeRow } = require("../../utils/serializers");
 const { getPagination, buildMeta } = require("../../utils/pagination");
+const { sanitizeFileName } = require("../../utils/file");
 const { createNotification } = require("../../services/notification.service");
 const storage = require("../../services/storage.service");
 
@@ -27,6 +28,39 @@ function serializeUpload(row) {
   return upload;
 }
 
+function validateStoragePath(upload) {
+  const provider = upload.storageProvider;
+  const storagePath = upload.storagePath;
+  const kindFolder = upload.kind === "variable_data" ? "variable-data" : upload.kind;
+  const filename = path.posix.basename(String(storagePath || ""));
+  const relativePath = provider === "supabase" && String(storagePath || "").startsWith("uploads/")
+    ? String(storagePath).slice("uploads/".length)
+    : storagePath;
+  const parts = typeof relativePath === "string" ? relativePath.split("/") : [];
+  const safeSegment = (value) =>
+    typeof value === "string" &&
+    value.length > 0 &&
+    ![".", ".."].includes(value) &&
+    sanitizeFileName(value, "") === value;
+
+  if (
+    !["local", "supabase"].includes(provider) ||
+    typeof storagePath !== "string" ||
+    storagePath.includes("\\") ||
+    (provider === "supabase" && !storagePath.startsWith("uploads/")) ||
+    parts.length !== 3 ||
+    parts[0] !== upload.userId ||
+    parts[1] !== kindFolder ||
+    !safeSegment(parts[0]) ||
+    !safeSegment(parts[1]) ||
+    !safeSegment(filename) ||
+    filename !== parts[2] ||
+    !safeSegment(upload.fileName)
+  ) {
+    throw ApiError.notFound("Upload not found");
+  }
+}
+
 const ARTWORK_SELECT = `SELECT u.*, c.name AS customer_name, c.email AS customer_email,
     COALESCE((
       SELECT ARRAY_AGG(DISTINCT o.order_number ORDER BY o.order_number)
@@ -45,7 +79,7 @@ async function saveUpload({ userId, kind, file, designId = null, req }) {
       designId,
       userId,
     ]);
-    if (!design.rows[0]) throw ApiError.forbidden("Design not found or does not belong to you");
+    if (!design.rows[0]) throw ApiError.notFound("Design not found");
   }
 
   const { extension, kind: detectedKind } = validateUploadFile(file, ALLOWED_BY_KIND[kind] || ALLOWED_BY_KIND.artwork);
@@ -91,17 +125,28 @@ async function saveUpload({ userId, kind, file, designId = null, req }) {
 }
 
 async function getUpload(id, userId, role) {
-  const result = await query("SELECT * FROM uploads WHERE id = $1 AND deleted_at IS NULL", [id]);
+  const canAccessAllUploads = ["admin", "staff"].includes(role);
+  const result = await query(
+    canAccessAllUploads
+      ? "SELECT * FROM uploads WHERE id = $1 AND deleted_at IS NULL"
+      : "SELECT * FROM uploads WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    canAccessAllUploads ? [id] : [id, userId]
+  );
   const upload = result.rows[0];
   if (!upload) throw ApiError.notFound("Upload not found");
-  if (upload.user_id !== userId && !["admin", "staff"].includes(role)) {
-    throw ApiError.forbidden("You cannot access this upload");
+  if (upload.design_id && !canAccessAllUploads) {
+    const design = await query("SELECT id FROM designs WHERE id = $1 AND user_id = $2", [
+      upload.design_id,
+      userId,
+    ]);
+    if (!design.rows[0]) throw ApiError.notFound("Upload not found");
   }
   return serializeUpload(upload);
 }
 
 async function removeUpload(id, userId, role) {
   const upload = await getUpload(id, userId, role);
+  validateStoragePath(upload);
 
   const references = await query(
     `SELECT
@@ -129,6 +174,7 @@ async function removeUpload(id, userId, role) {
 
 async function getDownload(id, userId, role) {
   const upload = await getUpload(id, userId, role);
+  validateStoragePath(upload);
   const absolutePath =
     upload.storageProvider === "local"
       ? storage.getAbsolutePath({ category: "uploads", storagePath: upload.storagePath })
@@ -148,6 +194,7 @@ async function getDownload(id, userId, role) {
 }
 
 async function getStoredBuffer(upload) {
+  validateStoragePath(upload);
   return storage.readStoredFile({
     provider: upload.storageProvider,
     category: "uploads",
